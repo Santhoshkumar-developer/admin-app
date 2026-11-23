@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "PackerSolutions Admin",
+    "slug": "packersolutions-admin",
+    "version": "2.43.0",
+    "platforms": [
+      "android",
+      "ios"
+    ],
+    "orientation": "portrait",
+    "icon": "./assets/logo.png",
+    "scheme": "packersolutions-admin",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0F172A"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.packersolutions.admin"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/logo.png",
+        "backgroundColor": "#0F172A"
+      },
+      "package": "com.packersolutions.admin"
+    },
+    "plugins": [
+      "expo-router"
+    ],
+    "experiments": {
+      "typedRoutes": false
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "5819ee8b-5b91-4a3c-bf5b-12cb0b42e3c6"
+      }
+    },
+    "owner": "packersolutions-apps-tech-team"
+  }
+}
