@@ -8,6 +8,7 @@ import {
   ScrollView,
   Switch,
   Modal,
+  KeyboardAvoidingView,
   Platform,
   StatusBar as RNStatusBar,
 } from 'react-native';
@@ -27,7 +28,6 @@ const ACCOUNT_SETTINGS_STORAGE_KEY = '@packersolutions_account_settings_v1';
 type MenuSectionKey =
   | 'personal'
   | 'business'
-  | 'security'
   | 'notifications'
   | 'about';
 
@@ -44,14 +44,6 @@ interface NotificationPrefsState {
   deliveryAlerts: boolean;
 }
 
-interface LoginActivityItem {
-  id: string;
-  device: string;
-  location: string;
-  time: string;
-  isCurrent?: boolean;
-}
-
 const DEFAULT_BUSINESS_DETAILS: BusinessDetailsState = {
   businessName: 'PackerSolutions Logistics Pvt. Ltd.',
   logoLabel: 'packersolutions-logo.png',
@@ -64,28 +56,6 @@ const DEFAULT_NOTIFICATION_PREFS: NotificationPrefsState = {
   partnerAlerts: true,
   deliveryAlerts: true,
 };
-
-const INITIAL_LOGIN_ACTIVITY: LoginActivityItem[] = [
-  {
-    id: 'sess-1',
-    device: Platform.OS === 'ios' ? 'iPhone • Admin App' : 'Android • Admin App',
-    location: 'Gurugram, IN • Current Device',
-    time: 'Active now',
-    isCurrent: true,
-  },
-  {
-    id: 'sess-2',
-    device: 'Chrome on Windows • Web Console',
-    location: 'New Delhi, IN',
-    time: 'Yesterday, 06:42 PM',
-  },
-  {
-    id: 'sess-3',
-    device: 'Android • Admin App',
-    location: 'Noida, IN',
-    time: '3 days ago, 11:15 AM',
-  },
-];
 
 /**
  * Tab 5 - Account & Settings Screen
@@ -110,7 +80,6 @@ export default function AccountScreen() {
 
   // 1. Personal Details
   const [fullName, setFullName] = useState(currentAdmin.name);
-  const [mobile, setMobile] = useState(currentAdmin.mobile);
   const [email, setEmail] = useState(currentAdmin.email);
 
   // 2. Business Details
@@ -118,31 +87,20 @@ export default function AccountScreen() {
     DEFAULT_BUSINESS_DETAILS
   );
 
-  // 3. Security
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showChangePassword, setShowChangePassword] = useState(false);
-  const [showLoginActivity, setShowLoginActivity] = useState(false);
-  const [loginActivity, setLoginActivity] = useState<LoginActivityItem[]>(
-    INITIAL_LOGIN_ACTIVITY
-  );
-
-  // 4. Notifications
+  // 3. Notifications
   const [notifications, setNotifications] = useState<NotificationPrefsState>(
     DEFAULT_NOTIFICATION_PREFS
   );
 
-  // 5. About App Modals
+  // 4. About App Modals
   const [legalModal, setLegalModal] = useState<'privacy' | 'terms' | null>(null);
 
   const appVersion = Constants.expoConfig?.version || '2.43.0';
 
   useEffect(() => {
     setFullName(currentAdmin.name);
-    setMobile(currentAdmin.mobile);
     setEmail(currentAdmin.email);
-  }, [currentAdmin.admin_id, currentAdmin.name, currentAdmin.mobile, currentAdmin.email]);
+  }, [currentAdmin.admin_id, currentAdmin.name, currentAdmin.email]);
 
   useEffect(() => {
     const loadSettings = async () => {
@@ -222,11 +180,8 @@ export default function AccountScreen() {
 
   const handleSavePersonalDetails = async () => {
     if (savingSection) return;
-    const cleanedMobile = mobile.replace(/\D/g, '');
-    if (!fullName.trim() || !email.trim() || cleanedMobile.length !== 10) {
-      showFeedback(
-        'Please enter a valid Full Name, Email, and 10-digit Mobile number.'
-      );
+    if (!fullName.trim() || !email.trim()) {
+      showFeedback('Please enter a valid Full Name and Email.');
       return;
     }
     setSavingSection('personal');
@@ -234,7 +189,6 @@ export default function AccountScreen() {
       await updateAdminUser(currentAdmin.admin_id, {
         name: fullName.trim(),
         email: email.trim(),
-        mobile: cleanedMobile,
       });
       showFeedback('Personal details updated successfully.');
     } finally {
@@ -269,31 +223,6 @@ export default function AccountScreen() {
     }
   };
 
-  const handleChangePassword = () => {
-    if (!currentPassword.trim() || !newPassword.trim()) {
-      showFeedback('Please fill in your current and new password.');
-      return;
-    }
-    if (newPassword.length < 6) {
-      showFeedback('New password must be at least 6 characters.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      showFeedback('New password and confirm password do not match.');
-      return;
-    }
-    setCurrentPassword('');
-    setNewPassword('');
-    setConfirmPassword('');
-    setShowChangePassword(false);
-    showFeedback('Password updated successfully.');
-  };
-
-  const handleRevokeOtherSessions = () => {
-    setLoginActivity(prev => prev.filter(item => item.isCurrent));
-    showFeedback('Signed out from all other devices.');
-  };
-
   const handleToggleNotification = async (
     key: keyof NotificationPrefsState,
     value: boolean
@@ -304,7 +233,7 @@ export default function AccountScreen() {
   };
 
   return (
-    <View style={styles.screen}>
+    <KeyboardAvoidingView style={styles.screen} behavior="padding">
       <StatusBar style="light" />
       <View style={[styles.heroHeader, { paddingTop: topInset + 14 }]}>
         <View style={styles.topHeaderRow}>
@@ -350,7 +279,10 @@ export default function AccountScreen() {
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
         {feedbackBanner && (
           <View style={styles.feedbackBanner}>
             <Ionicons
@@ -375,7 +307,7 @@ export default function AccountScreen() {
             <View style={styles.menuHeaderText}>
               <Text style={styles.menuTitle}>Personal Details</Text>
               <Text style={styles.menuSubtitle}>
-                Full name, mobile, email
+                Full name, email
               </Text>
             </View>
             <Ionicons
@@ -394,17 +326,6 @@ export default function AccountScreen() {
                 onChangeText={setFullName}
                 placeholder="Enter full name"
                 placeholderTextColor={Colors.textMuted}
-              />
-
-              <Text style={styles.label}>MOBILE NUMBER</Text>
-              <TextInput
-                style={styles.input}
-                value={mobile}
-                onChangeText={t => setMobile(t.replace(/\D/g, ''))}
-                placeholder="10-digit mobile number"
-                placeholderTextColor={Colors.textMuted}
-                keyboardType="phone-pad"
-                maxLength={10}
               />
 
               <Text style={styles.label}>EMAIL ADDRESS</Text>
@@ -537,170 +458,7 @@ export default function AccountScreen() {
           )}
         </View>
 
-        {/* 3. Security */}
-        <View style={styles.menuCard}>
-          <TouchableOpacity
-            style={styles.menuHeader}
-            activeOpacity={0.75}
-            onPress={() => toggleSection('security')}
-          >
-            <View style={[styles.menuIconBox, { backgroundColor: Colors.emeraldLight }]}>
-              <MaterialCommunityIcons
-                name="shield-lock-outline"
-                size={20}
-                color={Colors.emeraldDark}
-              />
-            </View>
-            <View style={styles.menuHeaderText}>
-              <Text style={styles.menuTitle}>Security</Text>
-              <Text style={styles.menuSubtitle}>
-                Change password, login activity
-              </Text>
-            </View>
-            <Ionicons
-              name={expandedSection === 'security' ? 'chevron-up' : 'chevron-down'}
-              size={20}
-              color={Colors.textMuted}
-            />
-          </TouchableOpacity>
-
-          {expandedSection === 'security' && (
-            <View style={styles.menuBody}>
-              {/* Change Password Sub-item */}
-              <TouchableOpacity
-                style={styles.subActionRow}
-                onPress={() => setShowChangePassword(prev => !prev)}
-              >
-                <View style={styles.subActionLeft}>
-                  <Ionicons
-                    name="key-outline"
-                    size={18}
-                    color={Colors.brandBlue}
-                  />
-                  <View>
-                    <Text style={styles.subActionTitle}>Change Password</Text>
-                    <Text style={styles.subActionDesc}>
-                      Update your account login password
-                    </Text>
-                  </View>
-                </View>
-                <Ionicons
-                  name={showChangePassword ? 'chevron-up' : 'chevron-forward'}
-                  size={18}
-                  color={Colors.textMuted}
-                />
-              </TouchableOpacity>
-
-              {showChangePassword && (
-                <View style={styles.nestedBox}>
-                  <Text style={styles.label}>CURRENT PASSWORD</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={currentPassword}
-                    onChangeText={setCurrentPassword}
-                    placeholder="Enter current password"
-                    placeholderTextColor={Colors.textMuted}
-                    secureTextEntry
-                  />
-
-                  <Text style={styles.label}>NEW PASSWORD</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={newPassword}
-                    onChangeText={setNewPassword}
-                    placeholder="Minimum 6 characters"
-                    placeholderTextColor={Colors.textMuted}
-                    secureTextEntry
-                  />
-
-                  <Text style={styles.label}>CONFIRM NEW PASSWORD</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={confirmPassword}
-                    onChangeText={setConfirmPassword}
-                    placeholder="Re-enter new password"
-                    placeholderTextColor={Colors.textMuted}
-                    secureTextEntry
-                  />
-
-                  <TouchableOpacity
-                    style={styles.primaryBtn}
-                    onPress={handleChangePassword}
-                  >
-                    <Text style={styles.primaryBtnText}>Update Password</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              <View style={styles.divider} />
-
-              {/* Login Activity Sub-item */}
-              <TouchableOpacity
-                style={styles.subActionRow}
-                onPress={() => setShowLoginActivity(prev => !prev)}
-              >
-                <View style={styles.subActionLeft}>
-                  <MaterialCommunityIcons
-                    name="history"
-                    size={18}
-                    color={Colors.indigoAccent}
-                  />
-                  <View>
-                    <Text style={styles.subActionTitle}>Login Activity</Text>
-                    <Text style={styles.subActionDesc}>
-                      {loginActivity.length} active or recent session
-                      {loginActivity.length === 1 ? '' : 's'}
-                    </Text>
-                  </View>
-                </View>
-                <Ionicons
-                  name={showLoginActivity ? 'chevron-up' : 'chevron-forward'}
-                  size={18}
-                  color={Colors.textMuted}
-                />
-              </TouchableOpacity>
-
-              {showLoginActivity && (
-                <View style={styles.nestedBox}>
-                  {loginActivity.map(session => (
-                    <View key={session.id} style={styles.sessionRow}>
-                      <View style={{ flex: 1 }}>
-                        <View style={styles.sessionTitleRow}>
-                          <Text style={styles.sessionDevice}>
-                            {session.device}
-                          </Text>
-                          {session.isCurrent && (
-                            <View style={styles.currentSessionPill}>
-                              <Text style={styles.currentSessionPillText}>
-                                Current
-                              </Text>
-                            </View>
-                          )}
-                        </View>
-                        <Text style={styles.sessionMeta}>
-                          {session.location} • {session.time}
-                        </Text>
-                      </View>
-                    </View>
-                  ))}
-
-                  {loginActivity.length > 1 && (
-                    <TouchableOpacity
-                      style={styles.dangerOutlineBtn}
-                      onPress={handleRevokeOtherSessions}
-                    >
-                      <Text style={styles.dangerOutlineBtnText}>
-                        Sign Out Other Sessions
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              )}
-            </View>
-          )}
-        </View>
-
-        {/* 4. Notifications */}
+        {/* 3. Notifications */}
         <View style={styles.menuCard}>
           <TouchableOpacity
             style={styles.menuHeader}
@@ -916,7 +674,7 @@ export default function AccountScreen() {
           </View>
         </View>
       </Modal>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

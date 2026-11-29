@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
@@ -262,7 +263,7 @@ export default function AdminOrderDetailsScreen() {
   const statusStyle = getStatusStyle(order.status);
 
   return (
-    <View style={styles.screen}>
+    <KeyboardAvoidingView style={styles.screen} behavior="padding">
       <AppHeader
         title="Vendor Order"
         subtitle={serviceName}
@@ -289,6 +290,7 @@ export default function AdminOrderDetailsScreen() {
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
         {actionBanner && (
           <View style={styles.toastBanner}>
@@ -1122,7 +1124,7 @@ export default function AdminOrderDetailsScreen() {
           </View>
         )}
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

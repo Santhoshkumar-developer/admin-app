@@ -7,19 +7,73 @@ import {
   StyleSheet,
   ScrollView,
   Alert,
+  KeyboardAvoidingView,
+  Linking,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { AppHeader } from '../../src/components/AppHeader';
 import { LoadingDots } from '../../src/components/LoadingDots';
 import { CompanyLogo } from '../../src/components/CompanyLogo';
 import { useAdminStore } from '../../src/store/adminStore';
+import { uploadPartnerAgreementToDrive } from '../../src/services/sheetsApi';
 import { Colors, Shadows } from '../../src/theme/colors';
 import {
   DocumentVerificationStatus,
   OnboardingStatus,
   PartnerDocument,
 } from '../../src/types/models';
+
+function extractDriveFolderId(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  if (match && match[1]) return match[1];
+  const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idParamMatch && idParamMatch[1]) return idParamMatch[1];
+  return trimmed;
+}
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function readPickedAssetAsBase64(
+  asset: DocumentPicker.DocumentPickerAsset
+): Promise<string> {
+  if (asset.base64) {
+    return asset.base64.replace(/^data:[^;]+;base64,/, '');
+  }
+  if (asset.uri && asset.uri.startsWith('data:')) {
+    const idx = asset.uri.indexOf(';base64,');
+    if (idx !== -1) {
+      return asset.uri.slice(idx + 8);
+    }
+  }
+  try {
+    const fsFile = new File(asset.uri);
+    const b64 = await fsFile.base64();
+    if (b64) return b64;
+  } catch {
+    // Fallback to fetch + FileReader for web/blob URIs
+  }
+  const resp = await fetch(asset.uri);
+  const blob = await resp.blob();
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      resolve(result.replace(/^data:[^;]+;base64,/, ''));
+    };
+    reader.onerror = () => reject(new Error('Failed to read PDF file.'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 /**
  * 5-Stage Partner Lifecycle & Admin Verification / Approval Screen
@@ -53,6 +107,7 @@ export default function PartnerDetailScreen() {
   const regeneratePartnerOtp = useAdminStore(
     state => state.regeneratePartnerOtp
   );
+  const customApiUrl = useAdminStore(state => state.customApiUrl);
 
   const vendorId = Array.isArray(id) ? id[0] : id || 'VND001';
   const vendor =
@@ -79,6 +134,14 @@ export default function PartnerDetailScreen() {
   );
   const [showRejectInput, setShowRejectInput] = useState(false);
   const [rejectReason, setRejectReason] = useState(vendor.admin_notes || '');
+
+  // Partner Agreement Upload state (outside onboarding form)
+  const [agreementRef, setAgreementRef] = useState('');
+  const [pickedPdf, setPickedPdf] =
+    useState<DocumentPicker.DocumentPickerAsset | null>(null);
+  const [driveFolderInput, setDriveFolderInput] = useState('');
+  const [showDriveFolderConfig, setShowDriveFolderConfig] = useState(false);
+  const [isUploadingAgreement, setIsUploadingAgreement] = useState(false);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -113,6 +176,116 @@ export default function PartnerDetailScreen() {
   ) => {
     await reviewPartnerDocument(vendor.vendor_id, docId, status, remarks);
     showToast(`Document marked as ${status}`);
+  };
+
+  const handlePickAgreementPdf =
+    async (): Promise<DocumentPicker.DocumentPickerAsset | null> => {
+      try {
+        const res = await DocumentPicker.getDocumentAsync({
+          type: 'application/pdf',
+          copyToCacheDirectory: true,
+          base64: true,
+        });
+        if (res.canceled || !res.assets || res.assets.length === 0) {
+          return null;
+        }
+        const asset = res.assets[0];
+        setPickedPdf(asset);
+        return asset;
+      } catch (err: any) {
+        Alert.alert(
+          'File Picker Error',
+          err?.message || 'Unable to select PDF file.'
+        );
+        return null;
+      }
+    };
+
+  const handleUploadPartnerAgreement = async () => {
+    if (isUploadingAgreement) return;
+
+    let targetAsset = pickedPdf;
+    if (!targetAsset) {
+      targetAsset = await handlePickAgreementPdf();
+      if (!targetAsset) return;
+    }
+
+    setIsUploadingAgreement(true);
+    try {
+      const docId = `DOC-AGR-${Date.now()}`;
+      const docNumber =
+        agreementRef.trim() ||
+        `AGR-${Math.floor(100000 + Math.random() * 900000)}`;
+      const fileName = targetAsset.name || 'partner_agreement.pdf';
+      const mimeType = targetAsset.mimeType || 'application/pdf';
+      const base64Data = await readPickedAssetAsBase64(targetAsset);
+      const folderId = extractDriveFolderId(driveFolderInput);
+
+      const driveRes = await uploadPartnerAgreementToDrive(
+        {
+          vendorId: vendor.vendor_id,
+          vendorName: vendor.trade_name || vendor.name,
+          vendor,
+          docId,
+          docNumber,
+          fileName,
+          mimeType,
+          base64Data,
+          fileSize: targetAsset.size,
+          folderId: folderId || undefined,
+        },
+        customApiUrl
+      );
+
+      const resolvedFileUrl = driveRes.fileUrl || driveRes.driveUrl;
+      const newDoc: PartnerDocument = {
+        id: docId,
+        category: 'business',
+        title: 'Partner Agreement',
+        docNumber,
+        fileName,
+        status: 'Pending',
+        uploadedAt: new Date().toISOString(),
+        fileUrl: resolvedFileUrl,
+        driveFileId: driveRes.driveFileId,
+        driveUrl: resolvedFileUrl,
+        driveFolderUrl: driveRes.driveFolderUrl,
+        mimeType,
+        fileSize: targetAsset.size,
+      };
+
+      const existingDocs = (vendor.documents || []).filter(
+        d => d.title !== 'Partner Agreement'
+      );
+      await updatePartnerProfile(vendor.vendor_id, {
+        documents: [newDoc, ...existingDocs],
+        ...(resolvedFileUrl ? { agreement_url: resolvedFileUrl } : {}),
+      });
+
+      setAgreementRef('');
+      setPickedPdf(null);
+
+      if (driveRes.success) {
+        showToast(
+          `Partner Agreement PDF uploaded to Google Drive (${
+            driveRes.folderName || 'PackerSolutions Partner Agreements'
+          })!`
+        );
+      } else {
+        showToast(
+          `Saved locally (${
+            driveRes.error || 'Deploy updated Apps Script for Drive upload'
+          })`
+        );
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'Upload Failed',
+        err?.message || 'Could not upload Partner Agreement PDF.'
+      );
+    } finally {
+      setIsUploadingAgreement(false);
+    }
   };
 
   const [actionLoading, setActionLoading] = useState<'approve' | 'correct' | 'reject' | null>(null);
@@ -195,7 +368,7 @@ export default function PartnerDetailScreen() {
   const badgeStyle = getStatusBadgeStyle();
 
   return (
-    <View style={styles.screen}>
+    <KeyboardAvoidingView style={styles.screen} behavior="padding">
       <AppHeader
         title="Partner KYC & Verification"
         subtitle={`${vendor.name} • ${vendor.vendor_id}`}
@@ -268,10 +441,10 @@ export default function PartnerDetailScreen() {
           </View>
         </View>
 
-        {/* 5-Stage Onboarding Progress Tracker */}
+        {/* 4-Stage Onboarding Progress Tracker */}
         <View style={styles.card}>
           <Text style={styles.cardSectionLabel}>
-            5-STAGE ONBOARDING LIFECYCLE PROGRESS
+            ONBOARDING LIFECYCLE PROGRESS
           </Text>
           <View style={styles.lifecycleRow}>
             {[
@@ -283,18 +456,12 @@ export default function PartnerDetailScreen() {
               },
               {
                 stage: 2,
-                title: 'Documents',
-                isDone: !!(vendor.documents && vendor.documents.length > 0),
-                current: false,
-              },
-              {
-                stage: 3,
                 title: 'Admin Verification',
                 isDone: status === 'Approved',
                 current: status === 'Pending Verification',
               },
               {
-                stage: 4,
+                stage: 3,
                 title: 'Admin Approval',
                 isDone: status === 'Approved',
                 current:
@@ -302,7 +469,7 @@ export default function PartnerDetailScreen() {
                   status === 'Correction Requested',
               },
               {
-                stage: 5,
+                stage: 4,
                 title: 'Partner Activation',
                 isDone: status === 'Approved' && vendor.active,
                 current: status === 'Approved' && !vendor.active,
@@ -362,7 +529,7 @@ export default function PartnerDetailScreen() {
               color={status === 'Approved' ? Colors.emeraldDark : Colors.amberGold}
             />
             <Text style={styles.cardTitle}>
-              Stage 4: Admin Approval & Decision
+              Stage 3: Admin Approval & Decision
             </Text>
           </View>
 
@@ -534,7 +701,7 @@ export default function PartnerDetailScreen() {
                 color={Colors.brandBlue}
               />
               <Text style={styles.cardTitle}>
-                Stage 5: Partner Activation & Login
+                Stage 4: Partner Activation & Login
               </Text>
             </View>
 
@@ -595,39 +762,315 @@ export default function PartnerDetailScreen() {
           </View>
         </View>
 
-        {/* STAGE 2 & 3: DOCUMENT SUBMISSION & ADMIN VERIFICATION */}
+        {/* PARTNER AGREEMENT & DOCUMENT VERIFICATION (Outside Progress Form) */}
         <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <MaterialCommunityIcons
-              name="file-check-outline"
-              size={20}
-              color={Colors.brandBlue}
-            />
-            <Text style={styles.cardTitle}>
-              Stage 2 & 3: Document Verification
-            </Text>
+          <View style={styles.cardHeaderBetween}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+              <MaterialCommunityIcons
+                name="file-check-outline"
+                size={20}
+                color={Colors.brandBlue}
+              />
+              <Text style={styles.cardTitle}>
+                Partner Agreement & Document Verification
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => setShowDriveFolderConfig(prev => !prev)}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                backgroundColor: Colors.brandBlueLight,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 999,
+              }}
+            >
+              <Ionicons name="folder-open-outline" size={14} color={Colors.brandBlue} />
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: '700',
+                  color: Colors.brandBlue,
+                }}
+              >
+                Drive Folder
+              </Text>
+            </TouchableOpacity>
           </View>
 
           <Text style={styles.docCheckSub}>
-            Admin checks submitted identity, business, and vehicle documents:
+            Select a Partner Agreement PDF file to upload directly to your Google
+            Drive folder:
           </Text>
+
+          {/* Upload Partner Agreement Box */}
+          <View
+            style={{
+              backgroundColor: Colors.surfaceMuted,
+              borderRadius: 12,
+              padding: 12,
+              marginBottom: 14,
+              borderWidth: 1,
+              borderColor: Colors.border,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '700',
+                color: Colors.textSecondary,
+                marginBottom: 8,
+                letterSpacing: 0.4,
+              }}
+            >
+              PARTNER AGREEMENT (PDF → GOOGLE DRIVE)
+            </Text>
+
+            {showDriveFolderConfig && (
+              <View style={{ marginBottom: 10 }}>
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: '700',
+                    color: Colors.textSecondary,
+                    marginBottom: 4,
+                  }}
+                >
+                  GOOGLE DRIVE FOLDER ID OR LINK (OPTIONAL)
+                </Text>
+                <TextInput
+                  style={{
+                    backgroundColor: Colors.surface,
+                    borderWidth: 1,
+                    borderColor: Colors.border,
+                    borderRadius: 10,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    fontSize: 12,
+                    color: Colors.textPrimary,
+                  }}
+                  value={driveFolderInput}
+                  onChangeText={setDriveFolderInput}
+                  placeholder="Default: 'PackerSolutions Partner Agreements' folder"
+                  placeholderTextColor={Colors.textMuted}
+                  autoCapitalize="none"
+                />
+              </View>
+            )}
+
+            {/* PDF File Picker Trigger / Selected File Preview */}
+            <TouchableOpacity
+              onPress={handlePickAgreementPdf}
+              disabled={isUploadingAgreement}
+              activeOpacity={0.8}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                backgroundColor: Colors.surface,
+                borderWidth: 1.5,
+                borderStyle: 'dashed',
+                borderColor: pickedPdf ? Colors.emerald : Colors.brandBlueSoft,
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                marginBottom: 10,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <MaterialCommunityIcons
+                  name={pickedPdf ? 'file-pdf-box' : 'file-upload-outline'}
+                  size={24}
+                  color={pickedPdf ? Colors.roseDark : Colors.brandBlue}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '700',
+                      color: Colors.textPrimary,
+                    }}
+                    numberOfLines={1}
+                  >
+                    {pickedPdf ? pickedPdf.name : 'Tap to Choose PDF Agreement File'}
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      color: Colors.textSecondary,
+                      marginTop: 1,
+                    }}
+                  >
+                    {pickedPdf
+                      ? `PDF Ready${
+                          pickedPdf.size
+                            ? ` • ${formatFileSize(pickedPdf.size)}`
+                            : ''
+                        } • Tap to change`
+                      : 'Supports .pdf documents • Uploads to Google Drive folder'}
+                  </Text>
+                </View>
+              </View>
+              {pickedPdf ? (
+                <TouchableOpacity
+                  onPress={() => setPickedPdf(null)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Ionicons
+                    name="close-circle"
+                    size={20}
+                    color={Colors.textMuted}
+                  />
+                </TouchableOpacity>
+              ) : (
+                <View
+                  style={{
+                    backgroundColor: Colors.brandBlueLight,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 8,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '700',
+                      color: Colors.brandBlue,
+                    }}
+                  >
+                    Browse PDF
+                  </Text>
+                </View>
+              )}
+            </TouchableOpacity>
+
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <TextInput
+                style={{
+                  flex: 1,
+                  backgroundColor: Colors.surface,
+                  borderWidth: 1,
+                  borderColor: Colors.border,
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  fontSize: 13,
+                  color: Colors.textPrimary,
+                }}
+                value={agreementRef}
+                onChangeText={setAgreementRef}
+                placeholder="Agreement Ref No (e.g. AGR-2026-001)"
+                placeholderTextColor={Colors.textMuted}
+              />
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  backgroundColor: Colors.brandBlue,
+                  paddingHorizontal: 14,
+                  paddingVertical: 10,
+                  borderRadius: 10,
+                  opacity: isUploadingAgreement ? 0.7 : 1,
+                }}
+                onPress={handleUploadPartnerAgreement}
+                disabled={isUploadingAgreement}
+              >
+                {isUploadingAgreement ? (
+                  <LoadingDots color="#FFFFFF" size={5} />
+                ) : (
+                  <>
+                    <Ionicons
+                      name="cloud-upload-outline"
+                      size={16}
+                      color="#FFFFFF"
+                    />
+                    <Text
+                      style={{
+                        color: '#FFFFFF',
+                        fontSize: 12,
+                        fontWeight: '700',
+                      }}
+                    >
+                      {pickedPdf ? 'Upload to Drive' : 'Pick & Upload'}
+                    </Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
 
           {(!vendor.documents || vendor.documents.length === 0) ? (
             <Text style={styles.noDocsText}>
-              No digital documents attached yet for this partner.
+              No Partner Agreement uploaded yet.
             </Text>
           ) : (
             vendor.documents.map(doc => {
               const isVerified = doc.status === 'Verified';
               const isCorrection = doc.status === 'Correction Needed';
+              const docFileUrl = doc.driveUrl || doc.fileUrl || vendor.agreement_url;
               return (
                 <View key={doc.id} style={styles.docVerifyCard}>
                   <View style={styles.docVerifyTop}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.docVerifyTitle}>{doc.title}</Text>
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <Text style={styles.docVerifyTitle}>{doc.title}</Text>
+                        {docFileUrl && (
+                          <View
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 3,
+                              backgroundColor: '#EFF6FF',
+                              borderWidth: 1,
+                              borderColor: '#BFDBFE',
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 999,
+                            }}
+                          >
+                            <Ionicons
+                              name="cloud-done"
+                              size={11}
+                              color={Colors.brandBlue}
+                            />
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: '700',
+                                color: Colors.brandBlue,
+                              }}
+                            >
+                              Google Drive
+                            </Text>
+                          </View>
+                        )}
+                      </View>
                       <Text style={styles.docVerifyMeta}>
                         Reg/ID: {doc.docNumber} • File: {doc.fileName}
+                        {doc.fileSize ? ` (${formatFileSize(doc.fileSize)})` : ''}
                       </Text>
+                      {docFileUrl && (
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            color: Colors.brandBlue,
+                            marginTop: 2,
+                          }}
+                          numberOfLines={1}
+                        >
+                          URL: {docFileUrl}
+                        </Text>
+                      )}
                       {doc.remarks && (
                         <Text style={styles.docRemarks}>
                           Remark: {doc.remarks}
@@ -653,6 +1096,78 @@ export default function PartnerDetailScreen() {
                       </Text>
                     </View>
                   </View>
+
+                  {(docFileUrl || doc.driveFolderUrl) && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        gap: 8,
+                        marginTop: 8,
+                      }}
+                    >
+                      {docFileUrl && (
+                        <TouchableOpacity
+                          onPress={() => Linking.openURL(docFileUrl)}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            backgroundColor: Colors.brandBlueLight,
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 8,
+                          }}
+                        >
+                          <Ionicons
+                            name="open-outline"
+                            size={14}
+                            color={Colors.brandBlue}
+                          />
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: '700',
+                              color: Colors.brandBlue,
+                            }}
+                          >
+                            View PDF in Google Drive
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                      {doc.driveFolderUrl && (
+                        <TouchableOpacity
+                          onPress={() => Linking.openURL(doc.driveFolderUrl!)}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            backgroundColor: Colors.surfaceMuted,
+                            borderWidth: 1,
+                            borderColor: Colors.border,
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 8,
+                          }}
+                        >
+                          <Ionicons
+                            name="folder-open-outline"
+                            size={14}
+                            color={Colors.navyDeep}
+                          />
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: '700',
+                              color: Colors.navyDeep,
+                            }}
+                          >
+                            Open Drive Folder
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  )}
 
                   <View style={styles.docActionRow}>
                     <TouchableOpacity
@@ -945,7 +1460,7 @@ export default function PartnerDetailScreen() {
           )}
         </View>
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

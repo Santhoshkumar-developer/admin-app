@@ -37,6 +37,31 @@ const SHEET_INVENTORY = 'Inventory';
 const SHEET_VEHICLES = 'Vehicles';
 const SHEET_ACCOUNT_SETTINGS = 'AccountSettings';
 
+/**
+ * Google Drive Folder configuration for Partner Agreement PDF uploads.
+ * Leave DRIVE_PARTNER_AGREEMENTS_FOLDER_ID empty to auto-create/use a folder named
+ * DRIVE_PARTNER_AGREEMENTS_FOLDER_NAME in your Google Drive root, or paste a specific
+ * Google Drive Folder ID here.
+ */
+const DRIVE_PARTNER_AGREEMENTS_FOLDER_ID = '';
+const DRIVE_PARTNER_AGREEMENTS_FOLDER_NAME = 'PackerSolutions Partner Agreements';
+
+function getOrCreatePartnerAgreementsFolder(customFolderId) {
+  const folderId = String(customFolderId || DRIVE_PARTNER_AGREEMENTS_FOLDER_ID || '').trim();
+  if (folderId) {
+    try {
+      return DriveApp.getFolderById(folderId);
+    } catch (e) {
+      // Fallback to named folder if ID is invalid or inaccessible
+    }
+  }
+  const folders = DriveApp.getFoldersByName(DRIVE_PARTNER_AGREEMENTS_FOLDER_NAME);
+  if (folders.hasNext()) {
+    return folders.next();
+  }
+  return DriveApp.createFolder(DRIVE_PARTNER_AGREEMENTS_FOLDER_NAME);
+}
+
 const VEHICLE_HEADERS = [
   'vehicle_id',
   'name',
@@ -161,6 +186,7 @@ const VENDOR_HEADERS = [
   'crew_capacity',
   'service_types',
   'documents_json',
+  'agreement_url',
   'onboarding_status',
   'admin_notes',
   'correction_remarks',
@@ -999,6 +1025,16 @@ function doPost(e) {
             return Array.isArray(v.documents)
               ? JSON.stringify(v.documents)
               : (v.documents_json || (typeof v.documents === 'string' ? v.documents : '[]'));
+          case 'agreement_url': {
+            if (v.agreement_url) return v.agreement_url;
+            if (Array.isArray(v.documents)) {
+              const docWithUrl = v.documents.find(
+                d => d && (d.driveUrl || d.fileUrl)
+              );
+              if (docWithUrl) return docWithUrl.driveUrl || docWithUrl.fileUrl || '';
+            }
+            return '';
+          }
           case 'onboarding_status':
             return v.onboarding_status || (v.active ? 'Approved' : 'Pending Verification');
           case 'admin_notes': return v.admin_notes || '';
@@ -1110,6 +1146,172 @@ function doPost(e) {
     }
 
     // -------------------------------------------------------------
+    // ACTION: uploadPartnerDocument (Creates/uses vendor_id, stores PDF in Drive folder & updates file URL in Sheet)
+    // -------------------------------------------------------------
+    if (action === 'uploadPartnerDocument' && body.base64_data) {
+      const sheet = getOrCreateSheet(ss, SHEET_VENDORS, VENDOR_HEADERS);
+      upgradeVendorsSchema(ss);
+      const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+      const data = sheet.getDataRange().getValues();
+      const vIdColIdx = headers.indexOf('vendor_id');
+
+      // Use provided vendor_id or generate a new vendor_id (e.g. VND005) while uploading
+      let vendorId = String(body.vendor_id || (body.vendor && body.vendor.vendor_id) || '').trim();
+      if (!vendorId) {
+        const nextNum = String(Math.max(1, data.length)).padStart(3, '0');
+        vendorId = 'VND' + nextNum;
+      }
+
+      const vendorName = String(
+        body.vendor_name ||
+          (body.vendor && (body.vendor.trade_name || body.vendor.name)) ||
+          vendorId
+      )
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .replace(/_+/g, '_');
+      const rawFileName = String(body.file_name || 'partner_agreement.pdf').trim();
+      const safeFileName = rawFileName.toLowerCase().endsWith('.pdf')
+        ? rawFileName
+        : rawFileName + '.pdf';
+      const driveFileName = vendorId + '_' + vendorName + '_' + safeFileName;
+      const mimeType = String(body.mime_type || 'application/pdf');
+
+      // Strip data URL prefix if present (e.g. "data:application/pdf;base64,...")
+      const cleanBase64 = String(body.base64_data).replace(/^data:[^;]+;base64,/, '');
+      const decodedBytes = Utilities.base64Decode(cleanBase64);
+      const blob = Utilities.newBlob(decodedBytes, mimeType, driveFileName);
+
+      const folder = getOrCreatePartnerAgreementsFolder(body.folder_id);
+      const driveFile = folder.createFile(blob);
+      driveFile.setDescription(
+        'Partner Agreement for ' +
+          (body.vendor_name || vendorId) +
+          ' (' +
+          vendorId +
+          ') - Ref: ' +
+          (body.doc_number || '')
+      );
+      try {
+        driveFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      } catch (shareErr) {
+        // Ignore if workspace policy restricts link sharing
+      }
+
+      const driveFileId = driveFile.getId();
+      const driveUrl = driveFile.getUrl();
+      const driveFolderUrl = folder.getUrl();
+      const uploadedAt = new Date().toISOString();
+
+      const newDoc = {
+        id: body.doc_id || 'DOC-AGR-' + Date.now(),
+        category: body.category || 'business',
+        title: body.title || 'Partner Agreement',
+        docNumber:
+          body.doc_number || 'AGR-' + Math.floor(100000 + Math.random() * 900000),
+        fileName: safeFileName,
+        status: 'Pending',
+        uploadedAt: uploadedAt,
+        fileUrl: driveUrl,
+        driveFileId: driveFileId,
+        driveUrl: driveUrl,
+        driveFolderUrl: driveFolderUrl,
+        mimeType: mimeType,
+        fileSize: Number(body.file_size) || decodedBytes.length,
+      };
+
+      // Update or create the vendor row in Vendors sheet with the Drive file URL in documents_json & agreement_url
+      const docsColIdx = headers.indexOf('documents_json');
+      const agreementUrlColIdx = headers.indexOf('agreement_url');
+      let foundRowNum = -1;
+
+      for (let i = 1; i < data.length; i++) {
+        if (
+          String(data[i][vIdColIdx !== -1 ? vIdColIdx : 0]).trim() === vendorId
+        ) {
+          foundRowNum = i + 1;
+          break;
+        }
+      }
+
+      if (foundRowNum !== -1) {
+        if (docsColIdx !== -1) {
+          let existingDocs = [];
+          try {
+            const rawDocs = data[foundRowNum - 1][docsColIdx];
+            if (rawDocs) {
+              existingDocs =
+                typeof rawDocs === 'string' ? JSON.parse(rawDocs) : rawDocs;
+            }
+          } catch (e) {
+            existingDocs = [];
+          }
+          if (!Array.isArray(existingDocs)) existingDocs = [];
+          const filteredDocs = existingDocs.filter(
+            d => d && d.title !== newDoc.title
+          );
+          const updatedDocs = [newDoc, ...filteredDocs];
+          sheet
+            .getRange(foundRowNum, docsColIdx + 1)
+            .setValue(JSON.stringify(updatedDocs));
+        }
+        if (agreementUrlColIdx !== -1) {
+          sheet.getRange(foundRowNum, agreementUrlColIdx + 1).setValue(driveUrl);
+        }
+      } else {
+        // Vendor row does not exist yet -> create the vendor row with vendor_id and the uploaded file URL
+        const v = body.vendor || {};
+        const newRow = headers.map(header => {
+          switch (header) {
+            case 'vendor_id': return vendorId;
+            case 'mobile': return String(v.mobile || '').replace(/\D/g, '');
+            case 'name': return v.name || body.vendor_name || '';
+            case 'legal_name': return v.legal_name || v.name || body.vendor_name || '';
+            case 'trade_name': return v.trade_name || v.name || body.vendor_name || '';
+            case 'active': return Boolean(v.active);
+            case 'tier': return v.tier || 'Bronze Vendor';
+            case 'wallet_balance': return Number(v.wallet_balance) || 0;
+            case 'security_deposit_required': return Number(v.security_deposit_required) || 30000;
+            case 'security_deposit_paid': return Number(v.security_deposit_paid) || 0;
+            case 'support_phone': return v.support_phone || '+918000123456';
+            case 'last_otp': return v.last_otp || '4829';
+            case 'owner_name': return v.owner_name || v.name || body.vendor_name || '';
+            case 'business_type': return v.business_type || 'Sole Proprietorship';
+            case 'registered_address': return v.registered_address || 'Coimbatore, Tamil Nadu';
+            case 'operating_locations':
+              return Array.isArray(v.operating_locations)
+                ? JSON.stringify(v.operating_locations)
+                : '["Coimbatore"]';
+            case 'vehicle_types':
+              return Array.isArray(v.vehicle_types)
+                ? JSON.stringify(v.vehicle_types)
+                : '["Tata Ace / 1 Ton"]';
+            case 'crew_capacity': return Number(v.crew_capacity) || 4;
+            case 'service_types':
+              return Array.isArray(v.service_types)
+                ? JSON.stringify(v.service_types)
+                : '["Home Relocation"]';
+            case 'documents_json': return JSON.stringify([newDoc]);
+            case 'agreement_url': return driveUrl;
+            case 'onboarding_status': return v.onboarding_status || 'Pending Verification';
+            case 'is_activated': return Boolean(v.is_activated);
+            default: return v[header] !== undefined ? v[header] : '';
+          }
+        });
+        sheet.appendRow(newRow);
+      }
+
+      return jsonResponse({
+        success: true,
+        vendor_id: vendorId,
+        document: newDoc,
+        fileUrl: driveUrl,
+        driveFileId: driveFileId,
+        driveUrl: driveUrl,
+        driveFolderUrl: driveFolderUrl,
+        folderName: folder.getName(),
+      });
+    }
+
     // -------------------------------------------------------------
     // ACTION: upsertOrder (Supports Packers & Movers + Transport fields)
     // -------------------------------------------------------------

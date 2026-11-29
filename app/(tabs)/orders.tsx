@@ -8,6 +8,7 @@ import {
   ScrollView,
   RefreshControl,
   Modal,
+  KeyboardAvoidingView,
   Platform,
   StatusBar as RNStatusBar,
 } from 'react-native';
@@ -599,10 +600,16 @@ export default function AdminOrdersScreen() {
         visible={filterModalVisible}
         animationType="slide"
         transparent
+        statusBarTranslucent
         onRequestClose={() => setFilterModalVisible(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
+        <KeyboardAvoidingView behavior="padding" style={styles.modalBackdrop}>
+          <View
+            style={[
+              styles.modalSheet,
+              { paddingBottom: Math.max(insets.bottom, 16) },
+            ]}
+          >
             {/* Modal Header */}
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Filter Orders</Text>
@@ -1055,7 +1062,7 @@ export default function AdminOrdersScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

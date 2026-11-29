@@ -330,6 +330,16 @@ function normalizeSheetVendor(raw: any): VendorProfile {
       documents = [];
     }
   }
+  const normalizedDocs = Array.isArray(documents)
+    ? documents.map((d: any) => ({
+        ...d,
+        fileUrl: d?.fileUrl || d?.driveUrl || undefined,
+        driveUrl: d?.driveUrl || d?.fileUrl || undefined,
+      }))
+    : [];
+  const rawAgreementUrl = raw?.agreement_url
+    ? String(raw.agreement_url).trim()
+    : normalizedDocs.find((d: any) => d?.driveUrl || d?.fileUrl)?.driveUrl;
 
   const rawActive = normalizeBoolean(raw?.active, true);
   const onboardingStatus =
@@ -359,7 +369,8 @@ function normalizeSheetVendor(raw: any): VendorProfile {
     vehicle_types: vehicleTypes,
     service_types: serviceTypes,
     crew_capacity: Number(raw?.crew_capacity || 4),
-    documents: Array.isArray(documents) ? documents : [],
+    documents: normalizedDocs,
+    agreement_url: rawAgreementUrl || undefined,
     onboarding_status: onboardingStatus,
     admin_notes: raw?.admin_notes ? String(raw.admin_notes) : undefined,
     correction_remarks: raw?.correction_remarks
@@ -590,4 +601,109 @@ export async function postAdminSheetMutation(
     );
   }
   return false;
+}
+
+export interface UploadPartnerAgreementInput {
+  vendorId: string;
+  vendorName: string;
+  vendor?: Partial<VendorProfile>;
+  docId?: string;
+  docNumber: string;
+  fileName: string;
+  mimeType?: string;
+  base64Data: string;
+  fileSize?: number;
+  folderId?: string;
+}
+
+export interface UploadPartnerAgreementResult {
+  success: boolean;
+  vendorId?: string;
+  fileUrl?: string;
+  driveFileId?: string;
+  driveUrl?: string;
+  driveFolderUrl?: string;
+  folderName?: string;
+  error?: string;
+}
+
+const DEFAULT_DRIVE_FOLDER_ID =
+  process.env.EXPO_PUBLIC_GOOGLE_DRIVE_FOLDER_ID || '';
+
+/**
+ * Uploads a Partner Agreement PDF file (Base64 encoded) to a Google Drive folder
+ * via the Google Apps Script Web App backend (`uploadPartnerDocument` action) and
+ * updates the file URL in the Google Sheet (`documents_json` and `agreement_url`).
+ */
+export async function uploadPartnerAgreementToDrive(
+  input: UploadPartnerAgreementInput,
+  customApiUrl?: string
+): Promise<UploadPartnerAgreementResult> {
+  const targetUrl = (customApiUrl || DEFAULT_API_URL).trim();
+  if (!targetUrl) {
+    return {
+      success: false,
+      error:
+        'Google Apps Script API URL is not configured. Saved locally until synced.',
+    };
+  }
+
+  try {
+    const response = await fetch(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'uploadPartnerDocument',
+        vendor_id: input.vendorId,
+        vendor_name: input.vendorName,
+        vendor: input.vendor,
+        doc_id: input.docId || `DOC-AGR-${Date.now()}`,
+        doc_number: input.docNumber,
+        title: 'Partner Agreement',
+        category: 'business',
+        file_name: input.fileName,
+        mime_type: input.mimeType || 'application/pdf',
+        base64_data: input.base64Data,
+        file_size: input.fileSize,
+        folder_id: (input.folderId || DEFAULT_DRIVE_FOLDER_ID).trim() || undefined,
+      }),
+    });
+
+    const rawText = await response.text();
+    if (!response.ok) {
+      return {
+        success: false,
+        error: `HTTP ${response.status}: ${rawText.slice(0, 180)}`,
+      };
+    }
+
+    const data = JSON.parse(rawText);
+    if (!data?.success) {
+      return {
+        success: false,
+        error: data?.error || 'Google Drive upload was rejected by server.',
+      };
+    }
+
+    const resolvedUrl =
+      data.fileUrl ||
+      data.driveUrl ||
+      data.document?.fileUrl ||
+      data.document?.driveUrl;
+
+    return {
+      success: true,
+      vendorId: data.vendor_id || input.vendorId,
+      fileUrl: resolvedUrl,
+      driveFileId: data.driveFileId || data.document?.driveFileId,
+      driveUrl: resolvedUrl,
+      driveFolderUrl: data.driveFolderUrl || data.document?.driveFolderUrl,
+      folderName: data.folderName,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Network error while uploading PDF to Google Drive.',
+    };
+  }
 }

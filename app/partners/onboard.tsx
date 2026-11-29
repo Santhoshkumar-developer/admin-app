@@ -11,17 +11,55 @@ import {
   Alert,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { AppHeader } from '../../src/components/AppHeader';
 import { LoadingDots } from '../../src/components/LoadingDots';
 import { CompanyLogo } from '../../src/components/CompanyLogo';
 import { useAdminStore } from '../../src/store/adminStore';
+import { uploadPartnerAgreementToDrive } from '../../src/services/sheetsApi';
 import { Colors, Shadows } from '../../src/theme/colors';
-import {
-  PartnerBusinessType,
-  PartnerDocument,
-  PartnerDocumentCategory,
-} from '../../src/types/models';
+import { PartnerBusinessType, PartnerDocument } from '../../src/types/models';
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function readPickedAssetAsBase64(
+  asset: DocumentPicker.DocumentPickerAsset
+): Promise<string> {
+  if (asset.base64) {
+    return asset.base64.replace(/^data:[^;]+;base64,/, '');
+  }
+  if (asset.uri && asset.uri.startsWith('data:')) {
+    const idx = asset.uri.indexOf(';base64,');
+    if (idx !== -1) {
+      return asset.uri.slice(idx + 8);
+    }
+  }
+  try {
+    const fsFile = new File(asset.uri);
+    const b64 = await fsFile.base64();
+    if (b64) return b64;
+  } catch {
+    // Fallback to fetch + FileReader for web/blob URIs
+  }
+  const resp = await fetch(asset.uri);
+  const blob = await resp.blob();
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      resolve(result.replace(/^data:[^;]+;base64,/, ''));
+    };
+    reader.onerror = () => reject(new Error('Failed to read PDF file.'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 const BUSINESS_TYPES: PartnerBusinessType[] = [
   'Sole Proprietorship',
@@ -46,8 +84,11 @@ const AVAILABLE_LOCATIONS = [
 const VEHICLE_OPTIONS = [
   'Tata Ace / 1 Ton',
   'Pickup / 1.5 Ton',
-  '14ft Eicher / Canter',
-  '17ft / 19ft Heavy Truck',
+  '14 Ft Truck',
+  '17 Ft Truck',
+  '19 Ft Truck',
+  '24 Ft Container',
+  '32 Ft Container',
 ];
 
 const SERVICE_OPTIONS = [
@@ -58,72 +99,23 @@ const SERVICE_OPTIONS = [
   'Packing & Unpacking',
 ];
 
-interface DocFormEntry {
-  category: PartnerDocumentCategory;
-  title: string;
-  docNumber: string;
-  fileName: string;
-  isAttached: boolean;
-}
-
-const DEFAULT_DOC_ENTRIES: DocFormEntry[] = [
-  {
-    category: 'identity',
-    title: 'Aadhaar Card (Front & Back)',
-    docNumber: '',
-    fileName: 'aadhaar_scan.pdf',
-    isAttached: true,
-  },
-  {
-    category: 'identity',
-    title: 'Owner PAN Card',
-    docNumber: '',
-    fileName: 'pan_card.pdf',
-    isAttached: true,
-  },
-  {
-    category: 'business',
-    title: 'GSTIN Registration Certificate / MSME',
-    docNumber: '',
-    fileName: 'gst_or_msme_cert.pdf',
-    isAttached: true,
-  },
-  {
-    category: 'vehicle',
-    title: 'Commercial Vehicle RC Book',
-    docNumber: '',
-    fileName: 'vehicle_rc_book.pdf',
-    isAttached: true,
-  },
-  {
-    category: 'vehicle',
-    title: 'Commercial Driving License (Badge)',
-    docNumber: '',
-    fileName: 'driving_license.pdf',
-    isAttached: true,
-  },
-  {
-    category: 'vehicle',
-    title: 'Goods Carrier Insurance Policy',
-    docNumber: '',
-    fileName: 'vehicle_insurance.pdf',
-    isAttached: true,
-  },
-];
-
 /**
- * 5-Stage Partner Onboarding Form
+ * Partner Onboarding Form
  * Stage 1: Business Details
- * Stage 2: Document Submission
- * Stage 3: Service Capability & Readiness
- * Stage 4: Admin Verification & Approval (Triggered upon submission)
- * Stage 5: Partner Activation (Login Access & Order acceptance)
+ * Stage 2: Service Capability & Readiness
+ * Stage 3: Review & Submit
+ * (Partner Agreement document upload is handled in Partner Detail view)
  */
 export default function OnboardPartnerScreen() {
   const router = useRouter();
   const onboardPartner = useAdminStore(state => state.onboardPartner);
+  const updatePartnerProfile = useAdminStore(
+    state => state.updatePartnerProfile
+  );
+  const customApiUrl = useAdminStore(state => state.customApiUrl);
+  const vehicles = useAdminStore(state => state.vehicles);
 
-  const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1);
+  const [currentStep, setCurrentStep] = useState<1 | 2 | 3>(1);
 
   // Stage 1: Business Details
   const [tradeName, setTradeName] = useState('');
@@ -139,22 +131,41 @@ export default function OnboardPartnerScreen() {
   const [customCity, setCustomCity] = useState('');
   const [mobile, setMobile] = useState('');
 
-  // Stage 2: Document Submission
-  const [docEntries, setDocEntries] =
-    useState<DocFormEntry[]>(DEFAULT_DOC_ENTRIES);
-
-  // Stage 3: Service Capability
+  // Stage 2: Service Capability & Partner Agreement PDF
   const [selectedVehicles, setSelectedVehicles] = useState<string[]>([
     'Tata Ace / 1 Ton',
   ]);
-  const [crewCapacity, setCrewCapacity] = useState('4');
+  const [vehicleDropdownOpen, setVehicleDropdownOpen] = useState(false);
+  const [vehicleSearch, setVehicleSearch] = useState('');
+  const [crewCapacity, setCrewCapacity] = useState<number>(4);
   const [selectedServices, setSelectedServices] = useState<string[]>([
     'Home Relocation',
     'Packing & Unpacking',
   ]);
+  const [agreementRef, setAgreementRef] = useState('');
+  const [pickedAgreementPdf, setPickedAgreementPdf] =
+    useState<DocumentPicker.DocumentPickerAsset | null>(null);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const handlePickAgreementPdf = async () => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: 'application/pdf',
+        copyToCacheDirectory: true,
+        base64: true,
+      });
+      if (!res.canceled && res.assets && res.assets.length > 0) {
+        setPickedAgreementPdf(res.assets[0]);
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'File Picker Error',
+        err?.message || 'Unable to select PDF file.'
+      );
+    }
+  };
 
   // Helper to toggle location
   const toggleLocation = (city: string) => {
@@ -174,14 +185,8 @@ export default function OnboardPartnerScreen() {
     }
   };
 
-  // Helper to toggle vehicle
-  const toggleVehicle = (v: string) => {
-    if (selectedVehicles.includes(v)) {
-      if (selectedVehicles.length === 1) return;
-      setSelectedVehicles(selectedVehicles.filter(item => item !== v));
-    } else {
-      setSelectedVehicles([...selectedVehicles, v]);
-    }
+  const updateCrewCapacity = (delta: number) => {
+    setCrewCapacity(prev => Math.max(1, prev + delta));
   };
 
   // Helper to toggle service
@@ -192,17 +197,6 @@ export default function OnboardPartnerScreen() {
     } else {
       setSelectedServices([...selectedServices, s]);
     }
-  };
-
-  // Helper to update doc entry
-  const updateDocEntry = (
-    index: number,
-    field: keyof DocFormEntry,
-    value: any
-  ) => {
-    const next = [...docEntries];
-    next[index] = { ...next[index], [field]: value };
-    setDocEntries(next);
   };
 
   const handleNextFromStep1 = () => {
@@ -232,23 +226,11 @@ export default function OnboardPartnerScreen() {
 
   const handleNextFromStep2 = () => {
     setErrorMsg(null);
-    const attachedCount = docEntries.filter(d => d.isAttached).length;
-    if (attachedCount < 3) {
-      setErrorMsg(
-        'Please attach at least 3 required identity, business and vehicle documents.'
-      );
-      return;
-    }
-    setCurrentStep(3);
-  };
-
-  const handleNextFromStep3 = () => {
-    setErrorMsg(null);
     if (selectedVehicles.length === 0) {
       setErrorMsg('Please select at least one vehicle in service fleet.');
       return;
     }
-    setCurrentStep(4);
+    setCurrentStep(3);
   };
 
   const handleSubmitApplication = async () => {
@@ -256,19 +238,7 @@ export default function OnboardPartnerScreen() {
     setIsSubmitting(true);
 
     try {
-      // Build final PartnerDocument records
-      const partnerDocs: PartnerDocument[] = docEntries
-        .filter(d => d.isAttached)
-        .map((d, i) => ({
-          id: `DOC-SUB-${Date.now()}-${i}`,
-          category: d.category,
-          title: d.title,
-          docNumber: d.docNumber.trim() || `REF-${Math.floor(100000 + Math.random() * 900000)}`,
-          fileName: d.fileName,
-          status: 'Pending',
-          uploadedAt: new Date().toISOString(),
-        }));
-
+      // 1. Create the vendor (generates new vendor_id e.g. VND005)
       const newPartner = await onboardPartner({
         name: ownerName.trim(),
         legal_name: legalName.trim() || tradeName.trim(),
@@ -280,7 +250,7 @@ export default function OnboardPartnerScreen() {
         vehicle_types: selectedVehicles,
         service_types: selectedServices,
         crew_capacity: Number(crewCapacity) || 4,
-        documents: partnerDocs,
+        documents: [],
         mobile: mobile.replace(/\D/g, ''),
         onboarding_status: 'Pending Verification',
         active: false, // Inactive until Admin Approval
@@ -292,6 +262,55 @@ export default function OnboardPartnerScreen() {
         initial_otp: '4829',
       });
 
+      // 2. If Partner Agreement PDF was selected, store it in Google Drive folder with the new vendor_id
+      //    and update the file URL in the Google Sheet (documents_json & agreement_url)
+      if (pickedAgreementPdf) {
+        const docId = `DOC-AGR-${Date.now()}`;
+        const docNumber =
+          agreementRef.trim() ||
+          `AGR-${Math.floor(100000 + Math.random() * 900000)}`;
+        const fileName = pickedAgreementPdf.name || 'partner_agreement.pdf';
+        const mimeType = pickedAgreementPdf.mimeType || 'application/pdf';
+        const base64Data = await readPickedAssetAsBase64(pickedAgreementPdf);
+
+        const driveRes = await uploadPartnerAgreementToDrive(
+          {
+            vendorId: newPartner.vendor_id,
+            vendorName: newPartner.trade_name || newPartner.name,
+            vendor: newPartner,
+            docId,
+            docNumber,
+            fileName,
+            mimeType,
+            base64Data,
+            fileSize: pickedAgreementPdf.size,
+          },
+          customApiUrl
+        );
+
+        const resolvedFileUrl = driveRes.fileUrl || driveRes.driveUrl;
+        const agreementDoc: PartnerDocument = {
+          id: docId,
+          category: 'business',
+          title: 'Partner Agreement',
+          docNumber,
+          fileName,
+          status: 'Pending',
+          uploadedAt: new Date().toISOString(),
+          fileUrl: resolvedFileUrl,
+          driveFileId: driveRes.driveFileId,
+          driveUrl: resolvedFileUrl,
+          driveFolderUrl: driveRes.driveFolderUrl,
+          mimeType,
+          fileSize: pickedAgreementPdf.size,
+        };
+
+        await updatePartnerProfile(newPartner.vendor_id, {
+          documents: [agreementDoc],
+          ...(resolvedFileUrl ? { agreement_url: resolvedFileUrl } : {}),
+        });
+      }
+
       router.replace(`/partners/${newPartner.vendor_id}`);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to submit onboarding application.');
@@ -302,7 +321,7 @@ export default function OnboardPartnerScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.screen}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
     >
       <AppHeader
         title="Partner Onboarding"
@@ -334,9 +353,8 @@ export default function OnboardPartnerScreen() {
           <View style={styles.stepsRow}>
             {[
               { num: 1, label: 'Business Details' },
-              { num: 2, label: 'Doc Submission' },
-              { num: 3, label: 'Capabilities' },
-              { num: 4, label: 'Review & Submit' },
+              { num: 2, label: 'Capabilities' },
+              { num: 3, label: 'Review & Submit' },
             ].map(step => {
               const isActive = currentStep === step.num;
               const isPast = currentStep > step.num;
@@ -565,7 +583,7 @@ export default function OnboardPartnerScreen() {
               activeOpacity={0.88}
             >
               <Text style={styles.primaryBtnText}>
-                Continue to Document Submission
+                Continue to Capabilities
               </Text>
               <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
             </TouchableOpacity>
@@ -573,135 +591,9 @@ export default function OnboardPartnerScreen() {
         )}
 
         {/* ------------------------------------------------------------- */}
-        {/* STEP 2: DOCUMENT SUBMISSION */}
+        {/* STEP 2: SERVICE CAPABILITY */}
         {/* ------------------------------------------------------------- */}
         {currentStep === 2 && (
-          <View style={styles.sectionCard}>
-            <View style={styles.sectionHeader}>
-              <MaterialCommunityIcons
-                name="file-document-multiple-outline"
-                size={22}
-                color={Colors.brandBlue}
-              />
-              <View>
-                <Text style={styles.sectionTitle}>2. Document Submission</Text>
-                <Text style={styles.sectionSub}>
-                  Upload identity, business and vehicle documents as applicable.
-                </Text>
-              </View>
-            </View>
-
-            {/* Category breakdown */}
-            {(['identity', 'business', 'vehicle'] as PartnerDocumentCategory[]).map(
-              cat => {
-                const catEntries = docEntries
-                  .map((entry, idx) => ({ entry, idx }))
-                  .filter(item => item.entry.category === cat);
-
-                const catTitle =
-                  cat === 'identity'
-                    ? 'A. Identity Documents (KYC)'
-                    : cat === 'business'
-                    ? 'B. Business Registration Documents'
-                    : 'C. Commercial Fleet & Vehicle Documents';
-
-                return (
-                  <View key={cat} style={styles.docCategoryBlock}>
-                    <Text style={styles.docCategoryTitle}>{catTitle}</Text>
-
-                    {catEntries.map(({ entry, idx }) => (
-                      <View key={entry.title} style={styles.docItemCard}>
-                        <View style={styles.docTopRow}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.docTitle}>{entry.title}</Text>
-                            <Text style={styles.docFileName}>
-                              Attached: {entry.fileName}
-                            </Text>
-                          </View>
-
-                          <TouchableOpacity
-                            style={[
-                              styles.docToggleBtn,
-                              entry.isAttached && styles.docToggleBtnActive,
-                            ]}
-                            onPress={() =>
-                              updateDocEntry(idx, 'isAttached', !entry.isAttached)
-                            }
-                          >
-                            <Ionicons
-                              name={
-                                entry.isAttached
-                                  ? 'checkmark-done-circle'
-                                  : 'cloud-upload-outline'
-                              }
-                              size={16}
-                              color={entry.isAttached ? Colors.emeraldDark : Colors.brandBlue}
-                            />
-                            <Text
-                              style={[
-                                styles.docToggleText,
-                                entry.isAttached && styles.docToggleTextActive,
-                              ]}
-                            >
-                              {entry.isAttached ? 'Attached' : 'Upload'}
-                            </Text>
-                          </TouchableOpacity>
-                        </View>
-
-                        {entry.isAttached && (
-                          <View style={styles.docInputWrap}>
-                            <Text style={styles.docNumberLabel}>
-                              DOCUMENT / REGISTRATION NUMBER:
-                            </Text>
-                            <TextInput
-                              style={styles.docInput}
-                              value={entry.docNumber}
-                              onChangeText={val =>
-                                updateDocEntry(idx, 'docNumber', val)
-                              }
-                              placeholder={
-                                cat === 'vehicle'
-                                  ? 'e.g. TN-38-BZ-4109 or Policy No'
-                                  : cat === 'business'
-                                  ? 'e.g. 33AABCK1234F1Z8'
-                                  : 'e.g. Aadhaar / PAN number'
-                              }
-                              placeholderTextColor={Colors.textMuted}
-                            />
-                          </View>
-                        )}
-                      </View>
-                    ))}
-                  </View>
-                );
-              }
-            )}
-
-            <View style={styles.buttonRow}>
-              <TouchableOpacity
-                style={styles.backBtn}
-                onPress={() => setCurrentStep(1)}
-              >
-                <Ionicons name="arrow-back" size={18} color={Colors.navyDeep} />
-                <Text style={styles.backBtnText}>Back</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.primaryBtn, { flex: 1, marginTop: 0 }]}
-                onPress={handleNextFromStep2}
-              >
-                <Text style={styles.primaryBtnText}>
-                  Continue to Capabilities
-                </Text>
-                <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
-              </TouchableOpacity>
-            </View>
-          </View>
-        )}
-
-        {/* ------------------------------------------------------------- */}
-        {/* STEP 3: SERVICE CAPABILITY */}
-        {/* ------------------------------------------------------------- */}
-        {currentStep === 3 && (
           <View style={styles.sectionCard}>
             <View style={styles.sectionHeader}>
               <MaterialCommunityIcons
@@ -711,7 +603,7 @@ export default function OnboardPartnerScreen() {
               />
               <View>
                 <Text style={styles.sectionTitle}>
-                  3. Service Capability & Fleet
+                  2. Service Capability & Fleet
                 </Text>
                 <Text style={styles.sectionSub}>
                   Admin will verify vehicle capacity, crew readiness and service
@@ -720,60 +612,159 @@ export default function OnboardPartnerScreen() {
               </View>
             </View>
 
-            <Text style={styles.label}>FLEET VEHICLE TYPES (CHOOSE AT LEAST ONE) *</Text>
-            <View style={styles.chipsRow}>
-              {VEHICLE_OPTIONS.map(v => {
-                const isSelected = selectedVehicles.includes(v);
-                return (
-                  <TouchableOpacity
-                    key={v}
-                    style={[styles.chip, isSelected && styles.chipActive]}
-                    onPress={() => toggleVehicle(v)}
-                  >
-                    <Ionicons
-                      name={isSelected ? 'checkbox' : 'square-outline'}
-                      size={15}
-                      color={isSelected ? '#FFFFFF' : Colors.textMuted}
-                    />
-                    <Text
-                      style={[
-                        styles.chipText,
-                        isSelected && styles.chipTextActive,
-                      ]}
-                    >
-                      {v}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+            <Text style={styles.label}>FLEET VEHICLE TYPE *</Text>
+            <TouchableOpacity
+              style={styles.pickerTrigger}
+              onPress={() => setVehicleDropdownOpen(prev => !prev)}
+              activeOpacity={0.8}
+            >
+              <View style={styles.rowInline}>
+                <MaterialCommunityIcons
+                  name="truck-outline"
+                  size={18}
+                  color={Colors.brandBlue}
+                />
+                <Text style={styles.pickerTriggerText}>
+                  {selectedVehicles[0] || 'Select Vehicle'}
+                </Text>
+              </View>
+              <Ionicons
+                name={vehicleDropdownOpen ? 'chevron-up' : 'chevron-down'}
+                size={18}
+                color={Colors.textMuted}
+              />
+            </TouchableOpacity>
+
+            {vehicleDropdownOpen && (
+              <View style={styles.dropdownMenu}>
+                <View style={styles.dropdownSearchRow}>
+                  <Ionicons
+                    name="search-outline"
+                    size={16}
+                    color={Colors.textMuted}
+                  />
+                  <TextInput
+                    style={styles.dropdownSearchInput}
+                    value={vehicleSearch}
+                    onChangeText={setVehicleSearch}
+                    placeholder="Search vehicle..."
+                    placeholderTextColor={Colors.textMuted}
+                  />
+                  {vehicleSearch.length > 0 && (
+                    <TouchableOpacity onPress={() => setVehicleSearch('')}>
+                      <Ionicons
+                        name="close-circle"
+                        size={16}
+                        color={Colors.textMuted}
+                      />
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {(() => {
+                  const sourceList =
+                    vehicles.filter(v => v.active).length > 0
+                      ? vehicles.filter(v => v.active)
+                      : VEHICLE_OPTIONS.map((name, idx) => ({
+                          vehicle_id: `DEF-${idx}`,
+                          name,
+                          capacity_cft: 0,
+                          rate_per_km: 0,
+                        }));
+                  const q = vehicleSearch.trim().toLowerCase();
+                  const filtered = q
+                    ? sourceList.filter(
+                        v =>
+                          v.name.toLowerCase().includes(q) ||
+                          String(v.capacity_cft).includes(q) ||
+                          String(v.rate_per_km).includes(q)
+                      )
+                    : sourceList;
+
+                  if (filtered.length === 0) {
+                    return (
+                      <Text style={styles.emptyListText}>
+                        No vehicles match "{vehicleSearch}".
+                      </Text>
+                    );
+                  }
+
+                  return filtered.map(v => {
+                    const active = selectedVehicles.includes(v.name);
+                    return (
+                      <TouchableOpacity
+                        key={v.vehicle_id}
+                        style={[
+                          styles.dropdownItem,
+                          active && styles.dropdownItemActive,
+                        ]}
+                        onPress={() => {
+                          setSelectedVehicles([v.name]);
+                          setVehicleSearch('');
+                          setVehicleDropdownOpen(false);
+                        }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={[
+                              styles.dropdownItemTitle,
+                              active && { color: Colors.brandBlueDark },
+                            ]}
+                          >
+                            {v.name}
+                          </Text>
+                          {(v.capacity_cft > 0 || v.rate_per_km > 0) && (
+                            <Text style={styles.dropdownItemMeta}>
+                              {v.capacity_cft > 0 ? `${v.capacity_cft} CFT` : ''}
+                              {v.capacity_cft > 0 && v.rate_per_km > 0
+                                ? ' · '
+                                : ''}
+                              {v.rate_per_km > 0 ? `₹${v.rate_per_km}/km` : ''}
+                            </Text>
+                          )}
+                        </View>
+                        {active && (
+                          <Ionicons
+                            name="checkmark-circle"
+                            size={18}
+                            color={Colors.brandBlue}
+                          />
+                        )}
+                      </TouchableOpacity>
+                    );
+                  });
+                })()}
+              </View>
+            )}
 
             <Text style={[styles.label, { marginTop: 14 }]}>
               CREW SIZE / PACKERS CAPACITY *
             </Text>
-            <View style={styles.crewRow}>
-              {['2', '4', '6', '8', '12+'].map(c => {
-                const isSelected = crewCapacity === c;
-                return (
-                  <TouchableOpacity
-                    key={c}
-                    style={[
-                      styles.crewBtn,
-                      isSelected && styles.crewBtnActive,
-                    ]}
-                    onPress={() => setCrewCapacity(c)}
-                  >
-                    <Text
-                      style={[
-                        styles.crewBtnText,
-                        isSelected && styles.crewBtnTextActive,
-                      ]}
-                    >
-                      {c} Staff
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
+            <View style={styles.crewStepperRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.crewStepperTitle}>
+                  Crew Size / Packers Capacity
+                </Text>
+                <Text style={styles.crewStepperSub}>
+                  {crewCapacity} Staff Personnel
+                </Text>
+              </View>
+
+              <View style={styles.qtyStepper}>
+                <TouchableOpacity
+                  style={styles.qtyBtn}
+                  onPress={() => updateCrewCapacity(-1)}
+                >
+                  <Ionicons name="remove" size={15} color={Colors.navyDeep} />
+                </TouchableOpacity>
+                <Text style={styles.qtyText}>{crewCapacity}</Text>
+                <TouchableOpacity
+                  style={styles.qtyBtn}
+                  onPress={() => updateCrewCapacity(1)}
+                >
+                  <Ionicons name="add" size={15} color={Colors.navyDeep} />
+                </TouchableOpacity>
+              </View>
             </View>
 
             <Text style={[styles.label, { marginTop: 14 }]}>
@@ -809,17 +800,125 @@ export default function OnboardPartnerScreen() {
               })}
             </View>
 
+            <Text style={[styles.label, { marginTop: 14 }]}>
+              PARTNER AGREEMENT (PDF → GOOGLE DRIVE)
+            </Text>
+            <TouchableOpacity
+              onPress={handlePickAgreementPdf}
+              activeOpacity={0.8}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                backgroundColor: Colors.surface,
+                borderWidth: 1.5,
+                borderStyle: 'dashed',
+                borderColor: pickedAgreementPdf
+                  ? Colors.emerald
+                  : Colors.brandBlueSoft,
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 11,
+                marginBottom: 8,
+              }}
+            >
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  flex: 1,
+                }}
+              >
+                <MaterialCommunityIcons
+                  name={
+                    pickedAgreementPdf ? 'file-pdf-box' : 'file-upload-outline'
+                  }
+                  size={24}
+                  color={pickedAgreementPdf ? Colors.roseDark : Colors.brandBlue}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '700',
+                      color: Colors.textPrimary,
+                    }}
+                    numberOfLines={1}
+                  >
+                    {pickedAgreementPdf
+                      ? pickedAgreementPdf.name
+                      : 'Choose Partner Agreement PDF File'}
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      color: Colors.textSecondary,
+                      marginTop: 1,
+                    }}
+                  >
+                    {pickedAgreementPdf
+                      ? `Selected${
+                          pickedAgreementPdf.size
+                            ? ` • ${formatFileSize(pickedAgreementPdf.size)}`
+                            : ''
+                        } • Uploads to Drive folder with new Vendor ID`
+                      : 'Vendor ID will be created & file URL saved to Google Sheet'}
+                  </Text>
+                </View>
+              </View>
+              {pickedAgreementPdf ? (
+                <TouchableOpacity
+                  onPress={() => setPickedAgreementPdf(null)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Ionicons
+                    name="close-circle"
+                    size={20}
+                    color={Colors.textMuted}
+                  />
+                </TouchableOpacity>
+              ) : (
+                <View
+                  style={{
+                    backgroundColor: Colors.brandBlueLight,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 8,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '700',
+                      color: Colors.brandBlue,
+                    }}
+                  >
+                    Browse PDF
+                  </Text>
+                </View>
+              )}
+            </TouchableOpacity>
+
+            <TextInput
+              style={styles.input}
+              value={agreementRef}
+              onChangeText={setAgreementRef}
+              placeholder="Agreement Ref No (optional, e.g. AGR-2026-001)"
+              placeholderTextColor={Colors.textMuted}
+            />
+
             <View style={styles.buttonRow}>
               <TouchableOpacity
                 style={styles.backBtn}
-                onPress={() => setCurrentStep(2)}
+                onPress={() => setCurrentStep(1)}
               >
                 <Ionicons name="arrow-back" size={18} color={Colors.navyDeep} />
                 <Text style={styles.backBtnText}>Back</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.primaryBtn, { flex: 1, marginTop: 0 }]}
-                onPress={handleNextFromStep3}
+                onPress={handleNextFromStep2}
               >
                 <Text style={styles.primaryBtnText}>Review & Submit</Text>
                 <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
@@ -829,9 +928,9 @@ export default function OnboardPartnerScreen() {
         )}
 
         {/* ------------------------------------------------------------- */}
-        {/* STEP 4: REVIEW & SUBMIT FOR ADMIN VERIFICATION */}
+        {/* STEP 3: REVIEW & SUBMIT FOR ADMIN VERIFICATION */}
         {/* ------------------------------------------------------------- */}
-        {currentStep === 4 && (
+        {currentStep === 3 && (
           <View style={styles.sectionCard}>
             <View style={styles.sectionHeader}>
               <MaterialCommunityIcons
@@ -841,7 +940,7 @@ export default function OnboardPartnerScreen() {
               />
               <View>
                 <Text style={styles.sectionTitle}>
-                  4. Review Onboarding Submission
+                  3. Review Onboarding Submission
                 </Text>
                 <Text style={styles.sectionSub}>
                   Verify all details before submitting for Admin Verification.
@@ -881,25 +980,8 @@ export default function OnboardPartnerScreen() {
             </View>
 
             <View style={styles.summaryCard}>
-              <Text style={styles.summaryHeader}>2. SUBMITTED DOCUMENTS</Text>
-              {docEntries
-                .filter(d => d.isAttached)
-                .map(d => (
-                  <View key={d.title} style={styles.summaryDocItem}>
-                    <Ionicons
-                      name="document-attach"
-                      size={15}
-                      color={Colors.brandBlue}
-                    />
-                    <Text style={styles.summaryDocTitle}>{d.title}</Text>
-                    <Text style={styles.summaryDocStatus}>Pending Check</Text>
-                  </View>
-                ))}
-            </View>
-
-            <View style={styles.summaryCard}>
               <Text style={styles.summaryHeader}>
-                3. SERVICE CAPABILITY & FLEET
+                2. SERVICE CAPABILITY & FLEET
               </Text>
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryKey}>Vehicles:</Text>
@@ -915,6 +997,14 @@ export default function OnboardPartnerScreen() {
                 <Text style={styles.summaryKey}>Services:</Text>
                 <Text style={styles.summaryVal}>
                   {selectedServices.join(', ')}
+                </Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryKey}>Agreement PDF:</Text>
+                <Text style={styles.summaryVal}>
+                  {pickedAgreementPdf
+                    ? `${pickedAgreementPdf.name} (Uploads to Drive)`
+                    : 'Not attached yet'}
                 </Text>
               </View>
             </View>
@@ -941,7 +1031,7 @@ export default function OnboardPartnerScreen() {
             <View style={styles.buttonRow}>
               <TouchableOpacity
                 style={styles.backBtn}
-                onPress={() => setCurrentStep(3)}
+                onPress={() => setCurrentStep(2)}
               >
                 <Ionicons name="arrow-back" size={18} color={Colors.navyDeep} />
                 <Text style={styles.backBtnText}>Back</Text>
@@ -1332,32 +1422,128 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: Colors.navyDeep,
   },
-  crewRow: {
+  rowInline: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
     gap: 8,
-    marginBottom: 12,
   },
-  crewBtn: {
+  pickerTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: Colors.surface,
+    borderWidth: 1.5,
+    borderColor: Colors.brandBlueSoft,
+    borderRadius: 14,
     paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 8,
+    paddingVertical: 13,
+  },
+  pickerTriggerText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: Colors.textPrimary,
+  },
+  dropdownMenu: {
+    marginTop: 6,
     borderWidth: 1,
     borderColor: Colors.border,
-    backgroundColor: Colors.offWhite,
+    borderRadius: 10,
+    backgroundColor: Colors.surface,
+    overflow: 'hidden',
   },
-  crewBtnActive: {
-    backgroundColor: Colors.navyDeep,
-    borderColor: Colors.navyDeep,
+  dropdownSearchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    height: 40,
+    backgroundColor: Colors.background,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
   },
-  crewBtnText: {
-    fontSize: 12,
-    fontWeight: '600',
+  dropdownSearchInput: {
+    flex: 1,
+    fontSize: 13,
+    color: Colors.textPrimary,
+  },
+  dropdownItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderSubtle,
+  },
+  dropdownItemActive: {
+    backgroundColor: Colors.brandBlueLight,
+  },
+  dropdownItemTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.textPrimary,
+  },
+  dropdownItemMeta: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    marginTop: 2,
+  },
+  emptyListText: {
+    textAlign: 'center',
+    color: Colors.textMuted,
+    fontSize: 13,
+    paddingVertical: 16,
+  },
+  crewStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    marginBottom: 12,
+    borderRadius: 14,
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  crewStepperTitle: {
+    fontSize: 14,
+    fontWeight: '700',
     color: Colors.navyDeep,
   },
-  crewBtnTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '700',
+  crewStepperSub: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.textSecondary,
+    marginTop: 2,
+  },
+  qtyStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.brandBlueLight,
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: Colors.brandBlueSoft,
+  },
+  qtyBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: Colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: Colors.brandBlueSoft,
+  },
+  qtyText: {
+    minWidth: 22,
+    textAlign: 'center',
+    fontSize: 14,
+    fontWeight: '800',
+    color: Colors.navyDeep,
   },
   buttonRow: {
     flexDirection: 'row',

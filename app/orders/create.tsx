@@ -11,6 +11,7 @@ import {
   Platform,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { AppHeader } from '../../src/components/AppHeader';
 import { LoadingDots } from '../../src/components/LoadingDots';
@@ -169,6 +170,7 @@ function parseExistingInventory(
  */
 export default function CreateEditOrderScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { editId } = useLocalSearchParams<{ editId?: string }>();
 
   const getOrderById = useAdminStore(state => state.getOrderById);
@@ -693,7 +695,7 @@ export default function CreateEditOrderScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.screen}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
     >
       <AppHeader
         title={isEditMode ? 'Edit Order' : 'Create New Order'}
@@ -2007,7 +2009,12 @@ export default function CreateEditOrderScreen() {
       </ScrollView>
 
       {/* Bottom Action Bar */}
-      <View style={styles.footerBar}>
+      <View
+        style={[
+          styles.footerBar,
+          { paddingBottom: insets.bottom + 14 },
+        ]}
+      >
         <TouchableOpacity
           style={styles.backBtn}
           onPress={handleBack}

@@ -36,6 +36,12 @@ export interface PartnerDocument {
   status: DocumentVerificationStatus;
   uploadedAt: string;
   remarks?: string;
+  fileUrl?: string;
+  driveFileId?: string;
+  driveUrl?: string;
+  driveFolderUrl?: string;
+  mimeType?: string;
+  fileSize?: number;
 }
 
 export interface AdminUser {
@@ -73,6 +79,7 @@ export interface VendorProfile {
   service_types?: string[];
   crew_capacity?: number;
   documents?: PartnerDocument[];
+  agreement_url?: string;
   onboarding_status?: OnboardingStatus;
   admin_notes?: string;
   correction_remarks?: string;

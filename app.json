@@ -22,6 +22,7 @@
       "bundleIdentifier": "com.packersolutions.admin"
     },
     "android": {
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/logo.png",
         "backgroundColor": "#0F172A"

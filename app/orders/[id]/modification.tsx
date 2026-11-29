@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -112,7 +113,7 @@ export default function AdminOrderModificationScreen() {
   };
 
   return (
-    <View style={styles.screen}>
+    <KeyboardAvoidingView style={styles.screen} behavior="padding">
       <AppHeader
         title="Order Modifications"
         subtitle={`Revision Editor • Booking ${bookingId}`}
@@ -395,7 +396,7 @@ export default function AdminOrderModificationScreen() {
           ))}
         </AccordionCard>
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

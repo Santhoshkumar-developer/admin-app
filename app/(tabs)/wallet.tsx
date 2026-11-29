@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   ScrollView,
   Modal,
   Pressable,
+  KeyboardAvoidingView,
   Platform,
   StatusBar as RNStatusBar,
 } from 'react-native';
@@ -39,6 +40,7 @@ export default function AdminWalletScreen() {
 
   const vendors = useAdminStore(state => state.vendors);
   const transactions = useAdminStore(state => state.transactions);
+  const isSyncing = useAdminStore(state => state.isSyncing);
   const canManageWallet = useAdminStore(state => state.canManageWallet);
   const updatePartnerDeposit = useAdminStore(
     state => state.updatePartnerDeposit
@@ -55,9 +57,15 @@ export default function AdminWalletScreen() {
     vendors.find(v => v.vendor_id === selectedVendorId) || vendors[0];
 
   const [depositPaidDraft, setDepositPaidDraft] = useState(
-    String(activeVendor.security_deposit_paid)
+    String(activeVendor?.security_deposit_paid ?? 0)
   );
   const [depositSavedBanner, setDepositSavedBanner] = useState(false);
+
+  useEffect(() => {
+    if (activeVendor) {
+      setDepositPaidDraft(String(activeVendor.security_deposit_paid ?? 0));
+    }
+  }, [activeVendor?.vendor_id, activeVendor?.security_deposit_paid]);
 
   const handleSelectVendor = (vId: string) => {
     setSelectedVendorId(vId);
@@ -82,7 +90,7 @@ export default function AdminWalletScreen() {
   const [isUpdatingDeposit, setIsUpdatingDeposit] = useState(false);
 
   const handleUpdateDeposit = async () => {
-    if (isUpdatingDeposit) return;
+    if (isUpdatingDeposit || !activeVendor) return;
     setIsUpdatingDeposit(true);
     try {
       await updatePartnerDeposit(
@@ -97,22 +105,115 @@ export default function AdminWalletScreen() {
     }
   };
 
-  const depositShortfall = Math.max(
-    0,
-    activeVendor.security_deposit_required - activeVendor.security_deposit_paid
-  );
+  if (!activeVendor) {
+    return (
+      <View style={styles.screen}>
+        <StatusBar style="light" />
+        <View style={[styles.heroHeader, { paddingTop: topInset + 14 }]}>
+          <View style={styles.topHeaderRow}>
+            <View style={styles.brandRow}>
+              <CompanyLogo size={46} elevated />
+              <View>
+                <Text style={styles.greetingSub}>
+                  FINANCE & SETTLEMENT CONTROL
+                </Text>
+                <Text style={styles.headerTitle}>Wallet & Penalty Ledger</Text>
+              </View>
+            </View>
+          </View>
+        </View>
+        <View
+          style={{
+            flex: 1,
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 28,
+          }}
+        >
+          {isSyncing ? (
+            <>
+              <LoadingDots color={Colors.brandBlue} size={8} />
+              <Text
+                style={{
+                  marginTop: 12,
+                  color: Colors.textSecondary,
+                  fontSize: 13,
+                  fontWeight: '600',
+                }}
+              >
+                Loading wallet information...
+              </Text>
+            </>
+          ) : (
+            <View
+              style={{
+                alignItems: 'center',
+                backgroundColor: Colors.surface,
+                borderRadius: 20,
+                paddingVertical: 32,
+                paddingHorizontal: 24,
+                width: '100%',
+                borderWidth: 1,
+                borderColor: Colors.border,
+              }}
+            >
+              <View
+                style={{
+                  width: 56,
+                  height: 56,
+                  borderRadius: 16,
+                  backgroundColor: Colors.surfaceMuted,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginBottom: 14,
+                }}
+              >
+                <Ionicons
+                  name="wallet-outline"
+                  size={28}
+                  color={Colors.textMuted}
+                />
+              </View>
+              <Text
+                style={{
+                  color: Colors.textPrimary,
+                  fontSize: 16,
+                  fontWeight: '800',
+                  textAlign: 'center',
+                }}
+              >
+                Not Available
+              </Text>
+              <Text
+                style={{
+                  marginTop: 6,
+                  color: Colors.textSecondary,
+                  fontSize: 13,
+                  textAlign: 'center',
+                  lineHeight: 19,
+                }}
+              >
+                Wallet information is not available yet. Onboard a partner or
+                sync data to view wallet balances and penalty ledger.
+              </Text>
+            </View>
+          )}
+        </View>
+      </View>
+    );
+  }
+
+  const depositRequired = Number(activeVendor.security_deposit_required) || 0;
+  const depositPaid = Number(activeVendor.security_deposit_paid) || 0;
+  const depositShortfall = Math.max(0, depositRequired - depositPaid);
   const depositProgressPct = Math.min(
     100,
-    Math.round(
-      (activeVendor.security_deposit_paid /
-        Math.max(1, activeVendor.security_deposit_required)) *
-        100
-    )
+    Math.round((depositPaid / Math.max(1, depositRequired)) * 100)
   );
 
   const filteredTxns = transactions.filter(t => {
     const matchesVendor =
-      selectedVendorId === 'ALL' || t.vendor_id === selectedVendorId;
+      selectedVendorId === 'ALL' || t.vendor_id === activeVendor.vendor_id;
     const matchesType = txnFilterType === 'ALL' || t.type === txnFilterType;
     return matchesVendor && matchesType;
   });
@@ -380,7 +481,46 @@ export default function AdminWalletScreen() {
           </View>
         </View>
 
-        {filteredTxns.map(txn => (
+        {filteredTxns.length === 0 ? (
+          <View
+            style={{
+              backgroundColor: Colors.surface,
+              borderRadius: 16,
+              paddingVertical: 28,
+              paddingHorizontal: 20,
+              alignItems: 'center',
+              borderWidth: 1,
+              borderColor: Colors.border,
+            }}
+          >
+            <Ionicons
+              name="receipt-outline"
+              size={24}
+              color={Colors.textMuted}
+            />
+            <Text
+              style={{
+                marginTop: 8,
+                color: Colors.textPrimary,
+                fontSize: 14,
+                fontWeight: '700',
+              }}
+            >
+              Not Available
+            </Text>
+            <Text
+              style={{
+                marginTop: 4,
+                color: Colors.textSecondary,
+                fontSize: 12,
+                textAlign: 'center',
+              }}
+            >
+              No ledger transactions found for this partner.
+            </Text>
+          </View>
+        ) : (
+          filteredTxns.map(txn => (
           <View key={txn.txn_id} style={styles.txnCard}>
             <View style={styles.txnLeft}>
               <View style={styles.txnBadgeRow}>
@@ -423,7 +563,7 @@ export default function AdminWalletScreen() {
               </Text>
             </View>
           </View>
-        ))}
+        )))}
       </ScrollView>
 
       {/* Partner Selection Popup Modal */}
@@ -431,18 +571,20 @@ export default function AdminWalletScreen() {
         visible={partnerModalVisible}
         animationType="fade"
         transparent
+        statusBarTranslucent
         onRequestClose={() => {
           setPartnerModalVisible(false);
           setPartnerSearch('');
         }}
       >
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => {
-            setPartnerModalVisible(false);
-            setPartnerSearch('');
-          }}
-        >
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => {
+              setPartnerModalVisible(false);
+              setPartnerSearch('');
+            }}
+          >
           <Pressable
             style={styles.modalCard}
             onPress={e => e.stopPropagation()}
@@ -576,6 +718,7 @@ export default function AdminWalletScreen() {
             </ScrollView>
           </Pressable>
         </Pressable>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

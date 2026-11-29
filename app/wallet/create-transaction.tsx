@@ -93,7 +93,7 @@ export default function CreateTransactionScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.screen}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
     >
       <AppHeader
         title="Record Wallet Entry"

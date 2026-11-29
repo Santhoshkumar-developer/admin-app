@@ -1081,13 +1081,19 @@ export default function MastersScreen() {
         visible={customerModalVisible}
         animationType="slide"
         transparent
+        statusBarTranslucent
         onRequestClose={() => setCustomerModalVisible(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior="padding"
           style={styles.modalOverlay}
         >
-          <View style={styles.modalCard}>
+          <View
+            style={[
+              styles.modalCard,
+              { paddingBottom: Math.max(insets.bottom, 20) + 12 },
+            ]}
+          >
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {editingCustomer ? 'Edit Customer' : 'New Customer'}
@@ -1097,7 +1103,10 @@ export default function MastersScreen() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
               <Text style={styles.fieldLabel}>Customer Type</Text>
               <View style={styles.chipWrap}>
                 {CUSTOMER_TYPES.map(t => (
@@ -1243,13 +1252,19 @@ export default function MastersScreen() {
         visible={inventoryModalVisible}
         animationType="slide"
         transparent
+        statusBarTranslucent
         onRequestClose={() => setInventoryModalVisible(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior="padding"
           style={styles.modalOverlay}
         >
-          <View style={styles.modalCard}>
+          <View
+            style={[
+              styles.modalCard,
+              { paddingBottom: Math.max(insets.bottom, 20) + 12 },
+            ]}
+          >
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {editingItem ? 'Edit Inventory Item' : 'New Inventory Item'}
@@ -1259,7 +1274,10 @@ export default function MastersScreen() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
               <Text style={styles.fieldLabel}>Item Name *</Text>
               <TextInput
                 style={styles.input}
@@ -1300,13 +1318,19 @@ export default function MastersScreen() {
         visible={vehicleModalVisible}
         animationType="slide"
         transparent
+        statusBarTranslucent
         onRequestClose={() => setVehicleModalVisible(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior="padding"
           style={styles.modalOverlay}
         >
-          <View style={styles.modalCard}>
+          <View
+            style={[
+              styles.modalCard,
+              { paddingBottom: Math.max(insets.bottom, 20) + 12 },
+            ]}
+          >
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {editingVehicle ? 'Edit Vehicle' : 'New Vehicle'}
@@ -1316,48 +1340,53 @@ export default function MastersScreen() {
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.fieldLabel}>Vehicle Name *</Text>
-            <TextInput
-              style={styles.input}
-              value={vName}
-              onChangeText={setVName}
-              placeholder="e.g. 14 Ft Truck, Tata Ace / 1 Ton"
-              placeholderTextColor={Colors.textMuted}
-            />
-
-            <Text style={styles.fieldLabel}>Capacity (CFT) *</Text>
-            <TextInput
-              style={styles.input}
-              value={vCapacity}
-              onChangeText={setVCapacity}
-              placeholder="e.g. 550"
-              keyboardType="numeric"
-              placeholderTextColor={Colors.textMuted}
-            />
-
-            <Text style={styles.fieldLabel}>Default Rate per Km (₹) *</Text>
-            <TextInput
-              style={styles.input}
-              value={vRate}
-              onChangeText={setVRate}
-              placeholder="e.g. 22"
-              keyboardType="numeric"
-              placeholderTextColor={Colors.textMuted}
-            />
-
-            <TouchableOpacity
-              style={[styles.saveBtn, isSavingMaster && { opacity: 0.75 }]}
-              onPress={handleSaveVehicle}
-              disabled={isSavingMaster}
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
             >
-              {isSavingMaster ? (
-                <LoadingDots color="#FFFFFF" />
-              ) : (
-                <Text style={styles.saveBtnText}>
-                  {editingVehicle ? 'Update Vehicle' : 'Save Vehicle'}
-                </Text>
-              )}
-            </TouchableOpacity>
+              <Text style={styles.fieldLabel}>Vehicle Name *</Text>
+              <TextInput
+                style={styles.input}
+                value={vName}
+                onChangeText={setVName}
+                placeholder="e.g. 14 Ft Truck, Tata Ace / 1 Ton"
+                placeholderTextColor={Colors.textMuted}
+              />
+
+              <Text style={styles.fieldLabel}>Capacity (CFT) *</Text>
+              <TextInput
+                style={styles.input}
+                value={vCapacity}
+                onChangeText={setVCapacity}
+                placeholder="e.g. 550"
+                keyboardType="numeric"
+                placeholderTextColor={Colors.textMuted}
+              />
+
+              <Text style={styles.fieldLabel}>Default Rate per Km (₹) *</Text>
+              <TextInput
+                style={styles.input}
+                value={vRate}
+                onChangeText={setVRate}
+                placeholder="e.g. 22"
+                keyboardType="numeric"
+                placeholderTextColor={Colors.textMuted}
+              />
+
+              <TouchableOpacity
+                style={[styles.saveBtn, isSavingMaster && { opacity: 0.75 }]}
+                onPress={handleSaveVehicle}
+                disabled={isSavingMaster}
+              >
+                {isSavingMaster ? (
+                  <LoadingDots color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.saveBtnText}>
+                    {editingVehicle ? 'Update Vehicle' : 'Save Vehicle'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>
