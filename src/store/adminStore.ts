@@ -3,7 +3,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   AdminUser,
   AdminRole,
+  AgreementStatus,
   VendorProfile,
+  VendorServiceCoverage,
   AuthSession,
   Order,
   OrderStatus,
@@ -20,7 +22,13 @@ import {
   CustomerType,
   InventoryItem,
   VehicleMaster,
+  CityStateMaster,
 } from '../types/models';
+import { SEED_CITY_STATES } from '../data/indianCitiesStates';
+import {
+  deriveOperatingLocationsFromCoverage,
+  getDefaultServiceCoverage,
+} from '../utils/pdfUpload';
 import {
   AccountSettingsPayload,
   fetchAdminSheetData,
@@ -52,6 +60,7 @@ interface PersistedDbState {
   customers?: CustomerMaster[];
   inventory?: InventoryItem[];
   vehicles?: VehicleMaster[];
+  cityStates?: CityStateMaster[];
 }
 
 export interface CreateOrderInput {
@@ -105,16 +114,26 @@ export interface OnboardPartnerInput {
   legal_name?: string;
   trade_name?: string;
   owner_name?: string;
+  email?: string;
+  alternate_mobile?: string;
+  gst_number?: string;
   business_type?: PartnerBusinessType;
   registered_address?: string;
+  base_city?: string;
+  state?: string;
+  pincode?: string;
   operating_locations?: string[];
+  service_coverage?: VendorServiceCoverage;
   vehicle_types?: string[];
   service_types?: string[];
   crew_capacity?: number;
   documents?: PartnerDocument[];
+  agreement_ref?: string;
+  agreement_status?: AgreementStatus;
   mobile: string;
   tier?: string;
   active?: boolean;
+  enable_login_immediately?: boolean;
   wallet_balance?: number;
   security_deposit_required?: number;
   security_deposit_paid?: number;
@@ -168,6 +187,12 @@ export interface CreateVehicleInput {
   active?: boolean;
 }
 
+export interface CreateCityStateInput {
+  city: string;
+  state: string;
+  active?: boolean;
+}
+
 export interface AdminAppState {
   // Auth & Session
   isInitialized: boolean;
@@ -189,6 +214,7 @@ export interface AdminAppState {
   customers: CustomerMaster[];
   inventory: InventoryItem[];
   vehicles: VehicleMaster[];
+  cityStates: CityStateMaster[];
   accountSettings: AccountSettingsPayload;
   dataSource: 'google_sheets_live' | 'google_sheets_mirror';
   lastSyncedAt: string | null;
@@ -196,9 +222,13 @@ export interface AdminAppState {
   isSyncing: boolean;
 
   // Role Permission Checks
+  isSuperAdmin: () => boolean;
   canManageOrders: () => boolean;
   canManageWallet: () => boolean;
   canManagePartners: () => boolean;
+  canManageMasters: () => boolean;
+  canSoftDelete: () => boolean;
+  canHardDelete: () => boolean;
   canManageAdmins: () => boolean;
 
   // Auth & Sync Actions
@@ -223,6 +253,12 @@ export interface AdminAppState {
   clearPartnerPreview: () => void;
   onboardPartner: (input: OnboardPartnerInput) => Promise<VendorProfile>;
   updatePartnerProfile: (vendorId: string, updates: Partial<VendorProfile>) => Promise<void>;
+  setPartnerLoginAccess: (
+    vendorId: string,
+    enabled: boolean,
+    reason?: string
+  ) => Promise<void>;
+  revokePartnerSession: (vendorId: string) => Promise<void>;
   togglePartnerActiveStatus: (vendorId: string) => Promise<void>;
   regeneratePartnerOtp: (vendorId: string) => Promise<string>;
   reviewPartnerDocument: (
@@ -264,24 +300,39 @@ export interface AdminAppState {
   createAdminUser: (input: CreateAdminInput) => Promise<AdminUser>;
   updateAdminUser: (adminId: string, updates: Partial<AdminUser>) => Promise<void>;
   toggleAdminActiveStatus: (adminId: string) => Promise<void>;
+  deleteAdminUser: (adminId: string) => Promise<void>;
 
   // Customer Master Actions
   createCustomer: (input: CreateCustomerInput) => Promise<CustomerMaster>;
   updateCustomer: (customerId: string, updates: Partial<CustomerMaster>) => Promise<void>;
   toggleCustomerActive: (customerId: string) => Promise<void>;
+  softDeleteCustomer: (customerId: string) => Promise<void>;
+  restoreCustomer: (customerId: string) => Promise<void>;
   deleteCustomer: (customerId: string) => Promise<void>;
 
   // Inventory Master Actions
   createInventoryItem: (input: CreateInventoryInput) => Promise<InventoryItem>;
   updateInventoryItem: (itemId: string, updates: Partial<InventoryItem>) => Promise<void>;
   toggleInventoryActive: (itemId: string) => Promise<void>;
+  softDeleteInventoryItem: (itemId: string) => Promise<void>;
+  restoreInventoryItem: (itemId: string) => Promise<void>;
   deleteInventoryItem: (itemId: string) => Promise<void>;
 
   // Vehicle Master Actions
   createVehicle: (input: CreateVehicleInput) => Promise<VehicleMaster>;
   updateVehicle: (vehicleId: string, updates: Partial<VehicleMaster>) => Promise<void>;
   toggleVehicleActive: (vehicleId: string) => Promise<void>;
+  softDeleteVehicle: (vehicleId: string) => Promise<void>;
+  restoreVehicle: (vehicleId: string) => Promise<void>;
   deleteVehicle: (vehicleId: string) => Promise<void>;
+
+  // City-State Master Actions
+  createCityState: (input: CreateCityStateInput) => Promise<CityStateMaster>;
+  updateCityState: (cityId: string, updates: Partial<CityStateMaster>) => Promise<void>;
+  toggleCityStateActive: (cityId: string) => Promise<void>;
+  softDeleteCityState: (cityId: string) => Promise<void>;
+  restoreCityState: (cityId: string) => Promise<void>;
+  deleteCityState: (cityId: string) => Promise<void>;
 }
 
 function formatNowDisplayDate(): string {
@@ -315,7 +366,19 @@ function formatNowDisplayDate(): string {
 
 async function persistDbState(state: PersistedDbState) {
   try {
-    await AsyncStorage.setItem(STORAGE_KEY_DB_STATE, JSON.stringify(state));
+    const current = useAdminStore.getState();
+    const merged: PersistedDbState = {
+      admins: state.admins,
+      vendors: state.vendors,
+      orders: state.orders,
+      transactions: state.transactions,
+      modifications: state.modifications,
+      customers: state.customers ?? current.customers,
+      inventory: state.inventory ?? current.inventory,
+      vehicles: state.vehicles ?? current.vehicles,
+      cityStates: state.cityStates ?? current.cityStates,
+    };
+    await AsyncStorage.setItem(STORAGE_KEY_DB_STATE, JSON.stringify(merged));
   } catch {
     // Ignore storage error
   }
@@ -338,6 +401,7 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
   customers: [],
   inventory: [],
   vehicles: [],
+  cityStates: SEED_CITY_STATES,
   accountSettings: {
     businessName: '',
     logoLabel: 'packersolutions-logo.png',
@@ -352,19 +416,47 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
   syncError: null,
   isSyncing: false,
 
+  isSuperAdmin: () => {
+    return get().currentAdmin.role === 'Super Admin';
+  },
+
   canManageOrders: () => {
     const role = get().currentAdmin.role;
-    return role === 'Super Admin' || role === 'Dispatch Manager';
+    return (
+      role === 'Super Admin' || role === 'Admin' || role === 'Dispatch Manager'
+    );
   },
 
   canManageWallet: () => {
     const role = get().currentAdmin.role;
-    return role === 'Super Admin' || role === 'Finance Admin';
+    return (
+      role === 'Super Admin' || role === 'Admin' || role === 'Finance Admin'
+    );
   },
 
   canManagePartners: () => {
     const role = get().currentAdmin.role;
-    return role === 'Super Admin' || role === 'Dispatch Manager';
+    return (
+      role === 'Super Admin' || role === 'Admin' || role === 'Dispatch Manager'
+    );
+  },
+
+  canManageMasters: () => {
+    const role = get().currentAdmin.role;
+    return (
+      role === 'Super Admin' || role === 'Admin' || role === 'Dispatch Manager'
+    );
+  },
+
+  canSoftDelete: () => {
+    const role = get().currentAdmin.role;
+    return (
+      role === 'Super Admin' || role === 'Admin' || role === 'Dispatch Manager'
+    );
+  },
+
+  canHardDelete: () => {
+    return get().currentAdmin.role === 'Super Admin';
   },
 
   canManageAdmins: () => {
@@ -399,6 +491,11 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
               ? parsedDb.inventory
               : [],
             vehicles: Array.isArray(parsedDb.vehicles) ? parsedDb.vehicles : [],
+            cityStates:
+              Array.isArray(parsedDb.cityStates) &&
+              parsedDb.cityStates.length > 0
+                ? parsedDb.cityStates
+                : SEED_CITY_STATES,
           });
         } catch {
           // Ignore corrupted cache; live sync will populate state
@@ -562,7 +659,9 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
 
       if (!matchedVendor.active) {
         throw new Error(
-          'This Partner account has been deactivated or is awaiting activation by the Admin Portal.'
+          matchedVendor.login_disabled_reason
+            ? `Partner login access is suspended: ${matchedVendor.login_disabled_reason}`
+            : 'This Partner account has been deactivated or is awaiting activation by the Admin Portal.'
         );
       }
 
@@ -700,6 +799,13 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     try {
       const payload = await fetchAdminSheetData(customApiUrl);
 
+      const resolvedCityStates =
+        Array.isArray(payload.cityStates) && payload.cityStates.length > 0
+          ? payload.cityStates
+          : get().cityStates.length > 0
+            ? get().cityStates
+            : SEED_CITY_STATES;
+
       const nextState: PersistedDbState = {
         admins: payload.admins,
         vendors: payload.vendors,
@@ -709,12 +815,25 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
         customers: payload.customers,
         inventory: payload.inventory,
         vehicles: payload.vehicles,
+        cityStates: resolvedCityStates,
       };
 
       await persistDbState(nextState);
 
+      const currentAdmin = get().currentAdmin;
+      const refreshedAdmin =
+        currentAdmin?.admin_id &&
+        payload.admins.find(a => a.admin_id === currentAdmin.admin_id);
+      if (refreshedAdmin) {
+        AsyncStorage.setItem(
+          STORAGE_KEY_CURRENT_ADMIN,
+          JSON.stringify(refreshedAdmin)
+        ).catch(() => {});
+      }
+
       set({
         ...nextState,
+        ...(refreshedAdmin ? { currentAdmin: refreshedAdmin } : {}),
         ...(payload.accountSettings
           ? { accountSettings: payload.accountSettings }
           : {}),
@@ -822,38 +941,72 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     if (cleanMobile.length !== 10) {
       throw new Error('Please enter a valid 10-digit Partner mobile number.');
     }
-    const { vendors, admins, orders, transactions, modifications, customApiUrl } =
-      get();
+    const {
+      vendors,
+      admins,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      currentAdmin,
+      customApiUrl,
+    } = get();
 
     const existing = vendors.find(
       v => v.mobile.replace(/\D/g, '') === cleanMobile
     );
     if (existing) {
       throw new Error(
-        `Mobile ${cleanMobile} is already registered to ${existing.name} (${existing.vendor_id}).`
+        `Mobile ${cleanMobile} is already registered to ${existing.trade_name || existing.name} (${existing.vendor_id}).`
       );
     }
 
-    const nextNum = String(vendors.length + 1).padStart(3, '0');
-    const initialStatus: OnboardingStatus =
-      input.onboarding_status || 'Pending Verification';
+    const maxIdNum = vendors.reduce((max, v) => {
+      const m = String(v.vendor_id || '').match(/(\d+)$/);
+      const num = m ? parseInt(m[1], 10) : 0;
+      return Math.max(max, Number.isFinite(num) ? num : 0);
+    }, 0);
+    const nextNum = String(maxIdNum + 1).padStart(3, '0');
+
+    const enableNow = Boolean(input.enable_login_immediately);
+    const initialStatus: OnboardingStatus = enableNow
+      ? 'Approved'
+      : input.onboarding_status || 'Pending Verification';
     const isInitiallyApproved = initialStatus === 'Approved';
     const isActive =
       input.active !== undefined ? input.active : isInitiallyApproved;
+
+    const resolvedCoverage: VendorServiceCoverage =
+      input.service_coverage ||
+      getDefaultServiceCoverage(input.operating_locations);
+    const resolvedOperatingLocations = deriveOperatingLocationsFromCoverage(
+      resolvedCoverage,
+      input.operating_locations
+    );
+    const nowIso = new Date().toISOString();
 
     const newVendor: VendorProfile = {
       vendor_id: `VND${nextNum}`,
       mobile: cleanMobile,
       name: input.name.trim(),
-      legal_name: input.legal_name?.trim() || input.name.trim(),
+      legal_name: input.legal_name?.trim() || input.trade_name?.trim() || input.name.trim(),
       trade_name: input.trade_name?.trim() || input.name.trim(),
       owner_name: input.owner_name?.trim() || input.name.trim(),
+      email: input.email?.trim() || undefined,
+      alternate_mobile: input.alternate_mobile
+        ? input.alternate_mobile.replace(/\D/g, '')
+        : undefined,
+      gst_number: input.gst_number?.trim().toUpperCase() || undefined,
       business_type: input.business_type || 'Sole Proprietorship',
-      registered_address: input.registered_address?.trim() || 'Coimbatore, Tamil Nadu',
-      operating_locations:
-        input.operating_locations && input.operating_locations.length > 0
-          ? input.operating_locations
-          : ['Coimbatore'],
+      registered_address:
+        input.registered_address?.trim() || 'Coimbatore, Tamil Nadu',
+      base_city: input.base_city?.trim() || resolvedOperatingLocations[0] || undefined,
+      state: input.state?.trim() || undefined,
+      pincode: input.pincode?.trim() || undefined,
+      operating_locations: resolvedOperatingLocations,
+      service_coverage: resolvedCoverage,
       vehicle_types:
         input.vehicle_types && input.vehicle_types.length > 0
           ? input.vehicle_types
@@ -864,17 +1017,30 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
           : ['Home Relocation'],
       crew_capacity: Number(input.crew_capacity) || 4,
       documents: input.documents || [],
+      agreement_ref: input.agreement_ref?.trim() || undefined,
+      agreement_status: input.agreement_status || 'Not Uploaded',
       onboarding_status: initialStatus,
       active: isActive,
-      is_activated: isInitiallyApproved,
+      is_activated: isActive,
       tier: input.tier || 'Bronze Vendor',
       wallet_balance: Number(input.wallet_balance) || 0,
-      security_deposit_required: Number(input.security_deposit_required) || 30000,
+      security_deposit_required:
+        Number(input.security_deposit_required) || 30000,
       security_deposit_paid: Number(input.security_deposit_paid) || 0,
       support_phone: input.support_phone?.trim() || '+918000123456',
-      last_otp: input.initial_otp || '4829',
-      refresh_token: `rt_seed_${Date.now()}`,
-      token_expires_at: new Date(Date.now() + SESSION_DURATION_MS).toISOString(),
+      last_otp:
+        input.initial_otp || String(Math.floor(1000 + Math.random() * 9000)),
+      refresh_token: '',
+      token_expires_at: '',
+      reviewed_by: isInitiallyApproved
+        ? currentAdmin?.name || 'Super Admin'
+        : undefined,
+      reviewed_at: isInitiallyApproved ? nowIso : undefined,
+      login_disabled_reason: isActive
+        ? undefined
+        : 'Pending Admin verification',
+      login_updated_by: currentAdmin?.name || 'Admin',
+      login_updated_at: nowIso,
     };
 
     const nextVendors = [newVendor, ...vendors];
@@ -885,6 +1051,9 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       orders,
       transactions,
       modifications,
+      customers,
+      inventory,
+      vehicles,
     });
     await postAdminSheetMutation(
       { action: 'upsertVendor', vendor: newVendor },
@@ -902,10 +1071,25 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     const target = get().vendors.find(v => v.vendor_id === vendorId);
     if (!target) return;
     const docs = target.documents || [];
+    const targetDoc = docs.find(d => d.id === docId);
     const updatedDocs = docs.map(d =>
-      d.id === docId ? { ...d, status, remarks: remarks || d.remarks } : d
+      d.id === docId ? { ...d, status, remarks: remarks !== undefined ? remarks : d.remarks } : d
     );
-    await get().updatePartnerProfile(vendorId, { documents: updatedDocs });
+    const isAgreementDoc = Boolean(
+      targetDoc && targetDoc.title.toLowerCase().includes('agreement')
+    );
+    const nextAgreementStatus: AgreementStatus | undefined = isAgreementDoc
+      ? status === 'Verified'
+        ? 'Verified'
+        : status === 'Correction Needed'
+          ? 'Correction Needed'
+          : 'Pending Review'
+      : undefined;
+
+    await get().updatePartnerProfile(vendorId, {
+      documents: updatedDocs,
+      ...(nextAgreementStatus ? { agreement_status: nextAgreementStatus } : {}),
+    });
   },
 
   approvePartner: async (
@@ -921,10 +1105,12 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     if (!target) throw new Error('Partner not found.');
 
     const currentAdmin = get().currentAdmin;
+    const nowIso = new Date().toISOString();
     const updates: Partial<VendorProfile> = {
       onboarding_status: 'Approved',
       active: true,
       is_activated: true,
+      login_disabled_reason: '',
       tier: options?.tier || target.tier || 'Bronze Vendor',
       security_deposit_required:
         options?.depositReq !== undefined
@@ -936,17 +1122,27 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
           : target.security_deposit_paid,
       admin_notes:
         options?.adminNotes ||
-        'Approved by Admin. All KYC documents, service capabilities & business details verified.',
+        'Approved by Admin. All KYC documents, service coverage & business details verified.',
       reviewed_by: currentAdmin?.name || 'Super Admin',
-      reviewed_at: new Date().toISOString(),
+      reviewed_at: nowIso,
+      login_updated_by: currentAdmin?.name || 'Super Admin',
+      login_updated_at: nowIso,
       last_otp: target.last_otp || '4829',
     };
 
     // If documents exist, mark any still pending as Verified
     if (target.documents && target.documents.length > 0) {
       updates.documents = target.documents.map(d =>
-        d.status === 'Pending' ? { ...d, status: 'Verified' as DocumentVerificationStatus } : d
+        d.status === 'Pending'
+          ? { ...d, status: 'Verified' as DocumentVerificationStatus }
+          : d
       );
+      const hasAgreement = updates.documents.some(d =>
+        d.title.toLowerCase().includes('agreement')
+      );
+      if (hasAgreement) {
+        updates.agreement_status = 'Verified';
+      }
     }
 
     await get().updatePartnerProfile(vendorId, updates);
@@ -956,26 +1152,40 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
 
   rejectPartner: async (vendorId: string, reason: string) => {
     const currentAdmin = get().currentAdmin;
+    const nowIso = new Date().toISOString();
     await get().updatePartnerProfile(vendorId, {
       onboarding_status: 'Rejected',
       active: false,
       is_activated: false,
-      admin_notes: reason || 'Application does not meet onboarding compliance standards.',
+      refresh_token: '',
+      token_expires_at: '',
+      login_disabled_reason: reason || 'Onboarding application rejected',
+      admin_notes:
+        reason || 'Application does not meet onboarding compliance standards.',
       reviewed_by: currentAdmin?.name || 'Super Admin',
-      reviewed_at: new Date().toISOString(),
+      reviewed_at: nowIso,
+      login_updated_by: currentAdmin?.name || 'Super Admin',
+      login_updated_at: nowIso,
     });
   },
 
   requestPartnerCorrections: async (vendorId: string, remarks: string) => {
     const currentAdmin = get().currentAdmin;
+    const nowIso = new Date().toISOString();
     await get().updatePartnerProfile(vendorId, {
       onboarding_status: 'Correction Requested',
       active: false,
       is_activated: false,
+      refresh_token: '',
+      token_expires_at: '',
+      login_disabled_reason: 'Onboarding corrections required',
       correction_remarks:
-        remarks || 'Please upload updated and clear copies of requested documents.',
+        remarks ||
+        'Please upload updated and clear copies of requested documents.',
       reviewed_by: currentAdmin?.name || 'Super Admin',
-      reviewed_at: new Date().toISOString(),
+      reviewed_at: nowIso,
+      login_updated_by: currentAdmin?.name || 'Super Admin',
+      login_updated_at: nowIso,
     });
   },
 
@@ -983,10 +1193,59 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     vendorId: string,
     updates: Partial<VendorProfile>
   ) => {
-    const { vendors, admins, orders, transactions, modifications, customApiUrl } =
-      get();
+    const {
+      vendors,
+      admins,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      customApiUrl,
+    } = get();
+
+    const target = vendors.find(v => v.vendor_id === vendorId);
+    if (!target) return;
+
+    const normalizedUpdates: Partial<VendorProfile> = { ...updates };
+
+    // Validate duplicate mobile & revoke active session if login mobile changed
+    if (normalizedUpdates.mobile !== undefined) {
+      const cleanMobile = normalizedUpdates.mobile.replace(/\D/g, '');
+      if (cleanMobile.length !== 10) {
+        throw new Error('Please enter a valid 10-digit mobile number.');
+      }
+      const duplicate = vendors.find(
+        v =>
+          v.vendor_id !== vendorId &&
+          v.mobile.replace(/\D/g, '') === cleanMobile
+      );
+      if (duplicate) {
+        throw new Error(
+          `Mobile +91 ${cleanMobile} is already assigned to ${duplicate.trade_name || duplicate.name} (${duplicate.vendor_id}).`
+        );
+      }
+      normalizedUpdates.mobile = cleanMobile;
+      if (cleanMobile !== target.mobile.replace(/\D/g, '')) {
+        normalizedUpdates.refresh_token = '';
+        normalizedUpdates.token_expires_at = '';
+        normalizedUpdates.last_otp = String(
+          Math.floor(1000 + Math.random() * 9000)
+        );
+      }
+    }
+
+    // Auto-sync operating_locations when service_coverage changes
+    if (normalizedUpdates.service_coverage) {
+      normalizedUpdates.operating_locations = deriveOperatingLocationsFromCoverage(
+        normalizedUpdates.service_coverage,
+        target.operating_locations
+      );
+    }
+
     const nextVendors = vendors.map(v =>
-      v.vendor_id === vendorId ? { ...v, ...updates } : v
+      v.vendor_id === vendorId ? { ...v, ...normalizedUpdates } : v
     );
     set({ vendors: nextVendors });
     await persistDbState({
@@ -995,6 +1254,9 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       orders,
       transactions,
       modifications,
+      customers,
+      inventory,
+      vehicles,
     });
     const updated = nextVendors.find(v => v.vendor_id === vendorId);
     if (updated) {
@@ -1005,10 +1267,69 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     }
   },
 
+  setPartnerLoginAccess: async (
+    vendorId: string,
+    enabled: boolean,
+    reason?: string
+  ) => {
+    const target = get().vendors.find(v => v.vendor_id === vendorId);
+    if (!target) return;
+    const currentAdmin = get().currentAdmin;
+    const nowIso = new Date().toISOString();
+
+    const updates: Partial<VendorProfile> = {
+      active: enabled,
+      is_activated: enabled,
+      login_disabled_reason: enabled
+        ? ''
+        : reason?.trim() || 'Suspended by Admin',
+      login_updated_by: currentAdmin?.name || 'Admin',
+      login_updated_at: nowIso,
+      ...(enabled && target.onboarding_status !== 'Approved'
+        ? {
+            onboarding_status: 'Approved' as OnboardingStatus,
+            reviewed_by: currentAdmin?.name || 'Admin',
+            reviewed_at: nowIso,
+          }
+        : {}),
+      ...(!enabled
+        ? {
+            refresh_token: '',
+            token_expires_at: '',
+          }
+        : {}),
+    };
+
+    await get().updatePartnerProfile(vendorId, updates);
+  },
+
+  revokePartnerSession: async (vendorId: string) => {
+    const { currentAdmin, customApiUrl } = get();
+    const nowIso = new Date().toISOString();
+    await get().updatePartnerProfile(vendorId, {
+      refresh_token: '',
+      token_expires_at: '',
+      login_updated_by: currentAdmin?.name || 'Admin',
+      login_updated_at: nowIso,
+    });
+    await postAdminSheetMutation(
+      {
+        action: 'revokeVendorSession',
+        vendor_id: vendorId,
+        updated_by: currentAdmin?.name || 'Admin',
+      },
+      customApiUrl
+    );
+  },
+
   togglePartnerActiveStatus: async (vendorId: string) => {
     const target = get().vendors.find(v => v.vendor_id === vendorId);
     if (!target) return;
-    await get().updatePartnerProfile(vendorId, { active: !target.active });
+    await get().setPartnerLoginAccess(
+      vendorId,
+      !target.active,
+      target.active ? 'Locked by Admin' : undefined
+    );
   },
 
   regeneratePartnerOtp: async (vendorId: string) => {
@@ -1351,14 +1672,45 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
   },
 
   createAdminUser: async (input: CreateAdminInput) => {
+    if (!get().canManageAdmins()) {
+      throw new Error('Only Super Admin can create admin user accounts.');
+    }
     const { admins, vendors, orders, transactions, modifications, customApiUrl } =
       get();
-    const nextNum = String(admins.length + 1).padStart(3, '0');
+    const cleanMobile = input.mobile.replace(/\D/g, '');
+    if (cleanMobile.length !== 10) {
+      throw new Error('Please enter a valid 10-digit mobile number.');
+    }
+    const cleanEmail = input.email.trim().toLowerCase();
+    const duplicateMobile = admins.find(
+      a => a.mobile.replace(/\D/g, '') === cleanMobile
+    );
+    if (duplicateMobile) {
+      throw new Error(
+        `Mobile +91 ${cleanMobile} is already registered to ${duplicateMobile.name} (${duplicateMobile.admin_id}).`
+      );
+    }
+    if (cleanEmail) {
+      const duplicateEmail = admins.find(
+        a => a.email.trim().toLowerCase() === cleanEmail
+      );
+      if (duplicateEmail) {
+        throw new Error(
+          `Email ${cleanEmail} is already used by ${duplicateEmail.name} (${duplicateEmail.admin_id}).`
+        );
+      }
+    }
+
+    const maxNum = admins.reduce((max, a) => {
+      const m = String(a.admin_id || '').match(/(\d+)$/);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, 0);
+    const nextNum = String(maxNum + 1).padStart(3, '0');
     const newAdmin: AdminUser = {
       admin_id: `ADM${nextNum}`,
       name: input.name.trim(),
-      email: input.email.trim().toLowerCase(),
-      mobile: input.mobile.replace(/\D/g, ''),
+      email: cleanEmail,
+      mobile: cleanMobile,
       role: input.role,
       active: input.active,
       created_at: new Date().toISOString(),
@@ -1390,16 +1742,80 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       modifications,
       customApiUrl,
     } = get();
+    const isSelf = currentAdmin.admin_id === adminId;
+    const isSuper = get().canManageAdmins();
+    const isPrivilegedUpdate =
+      !isSelf ||
+      updates.role !== undefined ||
+      updates.active !== undefined ||
+      updates.mobile !== undefined;
+
+    if (isPrivilegedUpdate && !isSuper) {
+      throw new Error('Only Super Admin can modify admin roles or accounts.');
+    }
+
+    const target = admins.find(a => a.admin_id === adminId);
+    if (!target) return;
+
+    const normalizedUpdates: Partial<AdminUser> = { ...updates };
+    if (normalizedUpdates.mobile !== undefined) {
+      const cleanMobile = normalizedUpdates.mobile.replace(/\D/g, '');
+      if (cleanMobile.length !== 10) {
+        throw new Error('Please enter a valid 10-digit mobile number.');
+      }
+      const duplicate = admins.find(
+        a =>
+          a.admin_id !== adminId &&
+          a.mobile.replace(/\D/g, '') === cleanMobile
+      );
+      if (duplicate) {
+        throw new Error(
+          `Mobile +91 ${cleanMobile} is already assigned to ${duplicate.name} (${duplicate.admin_id}).`
+        );
+      }
+      normalizedUpdates.mobile = cleanMobile;
+    }
+    if (normalizedUpdates.email !== undefined) {
+      normalizedUpdates.email = normalizedUpdates.email.trim().toLowerCase();
+    }
+    if (normalizedUpdates.name !== undefined) {
+      normalizedUpdates.name = normalizedUpdates.name.trim();
+    }
+
+    // Prevent removing the last active Super Admin
+    const nextRole = normalizedUpdates.role ?? target.role;
+    const nextActive = normalizedUpdates.active ?? target.active;
+    if (
+      target.role === 'Super Admin' &&
+      target.active &&
+      (nextRole !== 'Super Admin' || !nextActive)
+    ) {
+      const otherActiveSuperAdmins = admins.filter(
+        a => a.admin_id !== adminId && a.role === 'Super Admin' && a.active
+      );
+      if (otherActiveSuperAdmins.length === 0) {
+        throw new Error(
+          'At least one active Super Admin account must remain active.'
+        );
+      }
+    }
+
     const nextAdmins = admins.map(a =>
-      a.admin_id === adminId ? { ...a, ...updates } : a
+      a.admin_id === adminId ? { ...a, ...normalizedUpdates } : a
     );
     const updatedAdmin = nextAdmins.find(a => a.admin_id === adminId);
     const nextCurrentAdmin =
       currentAdmin.admin_id === adminId
-        ? { ...currentAdmin, ...updates }
+        ? { ...currentAdmin, ...normalizedUpdates }
         : currentAdmin;
 
     set({ admins: nextAdmins, currentAdmin: nextCurrentAdmin });
+    if (currentAdmin.admin_id === adminId) {
+      AsyncStorage.setItem(
+        STORAGE_KEY_CURRENT_ADMIN,
+        JSON.stringify(nextCurrentAdmin)
+      ).catch(() => {});
+    }
     await persistDbState({
       admins: nextAdmins,
       vendors,
@@ -1416,9 +1832,56 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
   },
 
   toggleAdminActiveStatus: async (adminId: string) => {
+    if (!get().canManageAdmins()) {
+      throw new Error('Only Super Admin can change admin account status.');
+    }
+    if (get().currentAdmin.admin_id === adminId) {
+      throw new Error('You cannot deactivate your own active session account.');
+    }
     const target = get().admins.find(a => a.admin_id === adminId);
     if (!target) return;
     await get().updateAdminUser(adminId, { active: !target.active });
+  },
+
+  deleteAdminUser: async (adminId: string) => {
+    if (!get().canManageAdmins()) {
+      throw new Error('Only Super Admin can delete admin user accounts.');
+    }
+    const {
+      admins,
+      currentAdmin,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customApiUrl,
+    } = get();
+    if (currentAdmin.admin_id === adminId) {
+      throw new Error('You cannot delete your own signed-in account.');
+    }
+    const target = admins.find(a => a.admin_id === adminId);
+    if (!target) return;
+    if (target.role === 'Super Admin' && target.active) {
+      const otherActiveSuperAdmins = admins.filter(
+        a => a.admin_id !== adminId && a.role === 'Super Admin' && a.active
+      );
+      if (otherActiveSuperAdmins.length === 0) {
+        throw new Error('Cannot delete the last active Super Admin.');
+      }
+    }
+    const nextAdmins = admins.filter(a => a.admin_id !== adminId);
+    set({ admins: nextAdmins });
+    await persistDbState({
+      admins: nextAdmins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+    });
+    await postAdminSheetMutation(
+      { action: 'deleteAdmin', admin_id: adminId },
+      customApiUrl
+    );
   },
 
   // =========================================================================
@@ -1524,7 +1987,103 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     await get().updateCustomer(customerId, { active: !target.active });
   },
 
+  softDeleteCustomer: async (customerId: string) => {
+    if (!get().canSoftDelete()) {
+      throw new Error('You do not have permission to delete customers.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      currentAdmin,
+      customApiUrl,
+    } = get();
+    const deletedAt = new Date().toISOString();
+    const deletedBy = currentAdmin?.name
+      ? `${currentAdmin.name} (${currentAdmin.role})`
+      : 'Admin';
+
+    const nextCustomers = customers.map(c =>
+      c.customer_id === customerId
+        ? { ...c, is_deleted: true, deleted_at: deletedAt, deleted_by: deletedBy }
+        : c
+    );
+    set({ customers: nextCustomers });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers: nextCustomers,
+      inventory,
+    });
+
+    const updated = nextCustomers.find(c => c.customer_id === customerId);
+    if (updated) {
+      await postAdminSheetMutation(
+        {
+          action: 'softDeleteCustomer',
+          customer_id: customerId,
+          deleted_at: deletedAt,
+          deleted_by: deletedBy,
+          customer: updated,
+        },
+        customApiUrl
+      );
+    }
+  },
+
+  restoreCustomer: async (customerId: string) => {
+    if (!get().isSuperAdmin()) {
+      throw new Error('Only Super Admin can restore deleted customers.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      customApiUrl,
+    } = get();
+
+    const nextCustomers = customers.map(c =>
+      c.customer_id === customerId
+        ? { ...c, is_deleted: false, deleted_at: undefined, deleted_by: undefined }
+        : c
+    );
+    set({ customers: nextCustomers });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers: nextCustomers,
+      inventory,
+    });
+
+    const updated = nextCustomers.find(c => c.customer_id === customerId);
+    if (updated) {
+      await postAdminSheetMutation(
+        { action: 'restoreCustomer', customer_id: customerId, customer: updated },
+        customApiUrl
+      );
+    }
+  },
+
   deleteCustomer: async (customerId: string) => {
+    if (!get().canHardDelete()) {
+      throw new Error('Only Super Admin can permanently delete customers.');
+    }
     const {
       admins,
       vendors,
@@ -1550,7 +2109,7 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     });
 
     await postAdminSheetMutation(
-      { action: 'deleteCustomer', customer_id: customerId },
+      { action: 'deleteCustomer', customer_id: customerId, permanent: true },
       customApiUrl
     );
   },
@@ -1653,7 +2212,115 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     await get().updateInventoryItem(itemId, { active: !target.active });
   },
 
+  softDeleteInventoryItem: async (itemId: string) => {
+    if (!get().canSoftDelete()) {
+      throw new Error('You do not have permission to delete inventory items.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      currentAdmin,
+      customApiUrl,
+    } = get();
+    const deletedAt = new Date().toISOString();
+    const deletedBy = currentAdmin?.name
+      ? `${currentAdmin.name} (${currentAdmin.role})`
+      : 'Admin';
+
+    const nextInventory = inventory.map(i =>
+      i.item_id === itemId
+        ? {
+            ...i,
+            is_deleted: true,
+            deleted_at: deletedAt,
+            deleted_by: deletedBy,
+            updated_at: deletedAt,
+          }
+        : i
+    );
+    set({ inventory: nextInventory });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory: nextInventory,
+    });
+
+    const updated = nextInventory.find(i => i.item_id === itemId);
+    if (updated) {
+      await postAdminSheetMutation(
+        {
+          action: 'softDeleteInventoryItem',
+          item_id: itemId,
+          deleted_at: deletedAt,
+          deleted_by: deletedBy,
+          item: updated,
+        },
+        customApiUrl
+      );
+    }
+  },
+
+  restoreInventoryItem: async (itemId: string) => {
+    if (!get().isSuperAdmin()) {
+      throw new Error('Only Super Admin can restore deleted inventory items.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      customApiUrl,
+    } = get();
+
+    const nextInventory = inventory.map(i =>
+      i.item_id === itemId
+        ? {
+            ...i,
+            is_deleted: false,
+            deleted_at: undefined,
+            deleted_by: undefined,
+            updated_at: new Date().toISOString(),
+          }
+        : i
+    );
+    set({ inventory: nextInventory });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory: nextInventory,
+    });
+
+    const updated = nextInventory.find(i => i.item_id === itemId);
+    if (updated) {
+      await postAdminSheetMutation(
+        { action: 'restoreInventoryItem', item_id: itemId, item: updated },
+        customApiUrl
+      );
+    }
+  },
+
   deleteInventoryItem: async (itemId: string) => {
+    if (!get().canHardDelete()) {
+      throw new Error('Only Super Admin can permanently delete inventory items.');
+    }
     const {
       admins,
       vendors,
@@ -1679,7 +2346,7 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     });
 
     await postAdminSheetMutation(
-      { action: 'deleteInventoryItem', item_id: itemId },
+      { action: 'deleteInventoryItem', item_id: itemId, permanent: true },
       customApiUrl
     );
   },
@@ -1784,7 +2451,119 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     await get().updateVehicle(vehicleId, { active: !target.active });
   },
 
+  softDeleteVehicle: async (vehicleId: string) => {
+    if (!get().canSoftDelete()) {
+      throw new Error('You do not have permission to delete vehicles.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      currentAdmin,
+      customApiUrl,
+    } = get();
+    const deletedAt = new Date().toISOString();
+    const deletedBy = currentAdmin?.name
+      ? `${currentAdmin.name} (${currentAdmin.role})`
+      : 'Admin';
+
+    const nextVehicles = vehicles.map(v =>
+      v.vehicle_id === vehicleId
+        ? {
+            ...v,
+            is_deleted: true,
+            deleted_at: deletedAt,
+            deleted_by: deletedBy,
+            updated_at: deletedAt,
+          }
+        : v
+    );
+    set({ vehicles: nextVehicles });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles: nextVehicles,
+    });
+
+    const updated = nextVehicles.find(v => v.vehicle_id === vehicleId);
+    if (updated) {
+      await postAdminSheetMutation(
+        {
+          action: 'softDeleteVehicle',
+          vehicle_id: vehicleId,
+          deleted_at: deletedAt,
+          deleted_by: deletedBy,
+          vehicle: updated,
+        },
+        customApiUrl
+      );
+    }
+  },
+
+  restoreVehicle: async (vehicleId: string) => {
+    if (!get().isSuperAdmin()) {
+      throw new Error('Only Super Admin can restore deleted vehicles.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      customApiUrl,
+    } = get();
+
+    const nextVehicles = vehicles.map(v =>
+      v.vehicle_id === vehicleId
+        ? {
+            ...v,
+            is_deleted: false,
+            deleted_at: undefined,
+            deleted_by: undefined,
+            updated_at: new Date().toISOString(),
+          }
+        : v
+    );
+    set({ vehicles: nextVehicles });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles: nextVehicles,
+    });
+
+    const updated = nextVehicles.find(v => v.vehicle_id === vehicleId);
+    if (updated) {
+      await postAdminSheetMutation(
+        { action: 'restoreVehicle', vehicle_id: vehicleId, vehicle: updated },
+        customApiUrl
+      );
+    }
+  },
+
   deleteVehicle: async (vehicleId: string) => {
+    if (!get().canHardDelete()) {
+      throw new Error('Only Super Admin can permanently delete vehicles.');
+    }
     const {
       admins,
       vendors,
@@ -1812,7 +2591,299 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     });
 
     await postAdminSheetMutation(
-      { action: 'deleteVehicle', vehicle_id: vehicleId },
+      { action: 'deleteVehicle', vehicle_id: vehicleId, permanent: true },
+      customApiUrl
+    );
+  },
+
+  // =========================================================================
+  // CITY-STATE MASTER CRUD
+  // =========================================================================
+  createCityState: async (input: CreateCityStateInput) => {
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      cityStates,
+      customApiUrl,
+    } = get();
+
+    const cleanCity = input.city.trim();
+    const cleanState = input.state.trim();
+
+    const duplicate = cityStates.find(
+      c =>
+        !c.is_deleted &&
+        c.city.trim().toLowerCase() === cleanCity.toLowerCase()
+    );
+    if (duplicate) {
+      throw new Error(
+        `"${duplicate.city}" (${duplicate.state}) already exists in City-State Master.`
+      );
+    }
+
+    const maxNum = cityStates.reduce((max, c) => {
+      const m = c.city_id.match(/(\d+)$/);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, 0);
+
+    const nextId = `CTY${String(maxNum + 1).padStart(3, '0')}`;
+
+    const newCityState: CityStateMaster = {
+      city_id: nextId,
+      city: cleanCity,
+      state: cleanState,
+      active: input.active ?? true,
+      updated_at: new Date().toISOString(),
+    };
+
+    const nextCityStates = [newCityState, ...cityStates];
+    set({ cityStates: nextCityStates });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      cityStates: nextCityStates,
+    });
+
+    await postAdminSheetMutation(
+      { action: 'createCityState', cityState: newCityState },
+      customApiUrl
+    );
+
+    return newCityState;
+  },
+
+  updateCityState: async (
+    cityId: string,
+    updates: Partial<CityStateMaster>
+  ) => {
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      cityStates,
+      customApiUrl,
+    } = get();
+
+    if (updates.city) {
+      const cleanCity = updates.city.trim().toLowerCase();
+      const duplicate = cityStates.find(
+        c =>
+          !c.is_deleted &&
+          c.city_id !== cityId &&
+          c.city.trim().toLowerCase() === cleanCity
+      );
+      if (duplicate) {
+        throw new Error(
+          `"${duplicate.city}" (${duplicate.state}) already exists in City-State Master.`
+        );
+      }
+    }
+
+    const nextCityStates = cityStates.map(c =>
+      c.city_id === cityId
+        ? {
+            ...c,
+            ...updates,
+            city: updates.city !== undefined ? updates.city.trim() : c.city,
+            state: updates.state !== undefined ? updates.state.trim() : c.state,
+            updated_at: new Date().toISOString(),
+          }
+        : c
+    );
+    set({ cityStates: nextCityStates });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      cityStates: nextCityStates,
+    });
+
+    const updated = nextCityStates.find(c => c.city_id === cityId);
+    if (updated) {
+      await postAdminSheetMutation(
+        { action: 'updateCityState', city_id: cityId, cityState: updated },
+        customApiUrl
+      );
+    }
+  },
+
+  toggleCityStateActive: async (cityId: string) => {
+    const target = get().cityStates.find(c => c.city_id === cityId);
+    if (!target) return;
+    await get().updateCityState(cityId, { active: !target.active });
+  },
+
+  softDeleteCityState: async (cityId: string) => {
+    if (!get().canSoftDelete()) {
+      throw new Error('You do not have permission to delete cities.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      cityStates,
+      currentAdmin,
+      customApiUrl,
+    } = get();
+    const deletedAt = new Date().toISOString();
+    const deletedBy = currentAdmin?.name
+      ? `${currentAdmin.name} (${currentAdmin.role})`
+      : 'Admin';
+
+    const nextCityStates = cityStates.map(c =>
+      c.city_id === cityId
+        ? {
+            ...c,
+            is_deleted: true,
+            deleted_at: deletedAt,
+            deleted_by: deletedBy,
+            updated_at: deletedAt,
+          }
+        : c
+    );
+    set({ cityStates: nextCityStates });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      cityStates: nextCityStates,
+    });
+
+    const updated = nextCityStates.find(c => c.city_id === cityId);
+    if (updated) {
+      await postAdminSheetMutation(
+        {
+          action: 'softDeleteCityState',
+          city_id: cityId,
+          deleted_at: deletedAt,
+          deleted_by: deletedBy,
+          cityState: updated,
+        },
+        customApiUrl
+      );
+    }
+  },
+
+  restoreCityState: async (cityId: string) => {
+    if (!get().isSuperAdmin()) {
+      throw new Error('Only Super Admin can restore deleted cities.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      cityStates,
+      customApiUrl,
+    } = get();
+
+    const nextCityStates = cityStates.map(c =>
+      c.city_id === cityId
+        ? {
+            ...c,
+            is_deleted: false,
+            deleted_at: undefined,
+            deleted_by: undefined,
+            updated_at: new Date().toISOString(),
+          }
+        : c
+    );
+    set({ cityStates: nextCityStates });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      cityStates: nextCityStates,
+    });
+
+    const updated = nextCityStates.find(c => c.city_id === cityId);
+    if (updated) {
+      await postAdminSheetMutation(
+        { action: 'restoreCityState', city_id: cityId, cityState: updated },
+        customApiUrl
+      );
+    }
+  },
+
+  deleteCityState: async (cityId: string) => {
+    if (!get().canHardDelete()) {
+      throw new Error('Only Super Admin can permanently delete cities.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      cityStates,
+      customApiUrl,
+    } = get();
+
+    const nextCityStates = cityStates.filter(c => c.city_id !== cityId);
+    set({ cityStates: nextCityStates });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      transactions,
+      modifications,
+      customers,
+      inventory,
+      vehicles,
+      cityStates: nextCityStates,
+    });
+
+    await postAdminSheetMutation(
+      { action: 'deleteCityState', city_id: cityId, permanent: true },
       customApiUrl
     );
   },

@@ -1,7 +1,9 @@
 import {
   AdminUser,
   AdminRole,
+  AgreementStatus,
   VendorProfile,
+  VendorServiceCoverage,
   WalletTransaction,
   Order,
   OrderModification,
@@ -9,7 +11,13 @@ import {
   CustomerType,
   InventoryItem,
   VehicleMaster,
+  CityStateMaster,
 } from '../types/models';
+import {
+  deriveOperatingLocationsFromCoverage,
+  getDefaultServiceCoverage,
+  MAX_AGREEMENT_PDF_BYTES,
+} from '../utils/pdfUpload';
 
 export const SESSION_DURATION_MS = 24 * 60 * 60 * 1000; // 24 Hours
 
@@ -33,6 +41,7 @@ export interface AdminSyncedPayload {
   customers: CustomerMaster[];
   inventory: InventoryItem[];
   vehicles: VehicleMaster[];
+  cityStates?: CityStateMaster[];
   accountSettings?: AccountSettingsPayload;
   source: 'google_sheets_live';
   syncedAt: string;
@@ -98,12 +107,13 @@ function normalizeAdminRole(val: unknown): AdminRole {
   const str = String(val || '').trim();
   if (
     str === 'Super Admin' ||
+    str === 'Admin' ||
     str === 'Dispatch Manager' ||
     str === 'Finance Admin'
   ) {
     return str;
   }
-  return 'Super Admin';
+  return 'Admin';
 }
 
 function normalizeSheetOrder(raw: any): Order {
@@ -241,6 +251,9 @@ function normalizeSheetCustomer(raw: any): CustomerMaster {
     active: normalizeBoolean(raw?.active, true),
     notes: raw?.notes ? String(raw.notes) : undefined,
     created_at: String(raw?.created_at || new Date().toISOString()),
+    is_deleted: normalizeBoolean(raw?.is_deleted, false),
+    deleted_at: raw?.deleted_at ? String(raw.deleted_at) : undefined,
+    deleted_by: raw?.deleted_by ? String(raw.deleted_by) : undefined,
   };
 }
 
@@ -251,6 +264,9 @@ function normalizeSheetInventoryItem(raw: any): InventoryItem {
     volume_cft: Number(raw?.volume_cft ?? 0),
     active: normalizeBoolean(raw?.active, true),
     updated_at: String(raw?.updated_at || new Date().toISOString()),
+    is_deleted: normalizeBoolean(raw?.is_deleted, false),
+    deleted_at: raw?.deleted_at ? String(raw.deleted_at) : undefined,
+    deleted_by: raw?.deleted_by ? String(raw.deleted_by) : undefined,
   };
 }
 
@@ -262,6 +278,22 @@ function normalizeSheetVehicle(raw: any): VehicleMaster {
     rate_per_km: Number(raw?.rate_per_km ?? 0),
     active: normalizeBoolean(raw?.active, true),
     updated_at: String(raw?.updated_at || new Date().toISOString()),
+    is_deleted: normalizeBoolean(raw?.is_deleted, false),
+    deleted_at: raw?.deleted_at ? String(raw.deleted_at) : undefined,
+    deleted_by: raw?.deleted_by ? String(raw.deleted_by) : undefined,
+  };
+}
+
+function normalizeSheetCityState(raw: any): CityStateMaster {
+  return {
+    city_id: String(raw?.city_id || `CTY-${Date.now()}`),
+    city: String(raw?.city || '').trim(),
+    state: String(raw?.state || '').trim(),
+    active: normalizeBoolean(raw?.active, true),
+    updated_at: String(raw?.updated_at || new Date().toISOString()),
+    is_deleted: normalizeBoolean(raw?.is_deleted, false),
+    deleted_at: raw?.deleted_at ? String(raw.deleted_at) : undefined,
+    deleted_by: raw?.deleted_by ? String(raw.deleted_by) : undefined,
   };
 }
 
@@ -345,6 +377,100 @@ function normalizeSheetVendor(raw: any): VendorProfile {
   const onboardingStatus =
     raw?.onboarding_status || (rawActive ? 'Approved' : 'Pending Verification');
 
+  const parseCityList = (val: unknown): string[] => {
+    if (Array.isArray(val)) return val.map(v => String(v).trim()).filter(Boolean);
+    if (typeof val === 'string' && val.trim()) {
+      try {
+        const parsed = JSON.parse(val);
+        if (Array.isArray(parsed)) {
+          return parsed.map(v => String(v).trim()).filter(Boolean);
+        }
+      } catch {
+        return val
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean);
+      }
+    }
+    return [];
+  };
+
+  const parsedCoverageRaw = parseJsonField<Partial<VendorServiceCoverage>>(
+    raw?.service_coverage ?? raw?.service_coverage_json
+  );
+  let serviceCoverage: VendorServiceCoverage;
+  if (parsedCoverageRaw && typeof parsedCoverageRaw === 'object') {
+    serviceCoverage = {
+      intra_city_enabled: normalizeBoolean(
+        parsedCoverageRaw.intra_city_enabled,
+        true
+      ),
+      intra_city_cities: parseCityList(parsedCoverageRaw.intra_city_cities),
+      intra_city_radius_km:
+        Number(parsedCoverageRaw.intra_city_radius_km) || 30,
+      inter_city_enabled: normalizeBoolean(
+        parsedCoverageRaw.inter_city_enabled,
+        false
+      ),
+      inter_city_pickup_cities: parseCityList(
+        parsedCoverageRaw.inter_city_pickup_cities
+      ),
+      inter_city_delivery_cities: parseCityList(
+        parsedCoverageRaw.inter_city_delivery_cities
+      ),
+      inter_city_pan_india_delivery: normalizeBoolean(
+        parsedCoverageRaw.inter_city_pan_india_delivery,
+        false
+      ),
+    };
+  } else {
+    const flatIntra = parseCityList(raw?.intra_city_cities);
+    const flatPickup = parseCityList(raw?.inter_city_pickup_cities);
+    const flatDeliveryRaw = String(raw?.inter_city_delivery_cities || '').trim();
+    const isPanIndia = flatDeliveryRaw.toLowerCase() === 'pan-india';
+    const flatDelivery = isPanIndia ? [] : parseCityList(flatDeliveryRaw);
+
+    if (flatIntra.length > 0 || flatPickup.length > 0 || isPanIndia || flatDelivery.length > 0) {
+      serviceCoverage = {
+        intra_city_enabled: flatIntra.length > 0,
+        intra_city_cities: flatIntra,
+        intra_city_radius_km: 30,
+        inter_city_enabled: flatPickup.length > 0 || isPanIndia || flatDelivery.length > 0,
+        inter_city_pickup_cities: flatPickup,
+        inter_city_delivery_cities: flatDelivery,
+        inter_city_pan_india_delivery: isPanIndia,
+      };
+    } else {
+      serviceCoverage = getDefaultServiceCoverage(operatingLocations);
+    }
+  }
+
+  const syncedOperatingLocations = deriveOperatingLocationsFromCoverage(
+    serviceCoverage,
+    operatingLocations
+  );
+
+  const agreementDoc = normalizedDocs.find(
+    (d: any) =>
+      String(d?.title || '')
+        .toLowerCase()
+        .includes('agreement') || Boolean(d?.driveUrl || d?.fileUrl)
+  );
+  const rawAgreementStatus = String(raw?.agreement_status || '').trim();
+  const normalizedAgreementStatus: AgreementStatus =
+    rawAgreementStatus === 'Verified' ||
+    rawAgreementStatus === 'Pending Review' ||
+    rawAgreementStatus === 'Correction Needed' ||
+    rawAgreementStatus === 'Not Uploaded'
+      ? rawAgreementStatus
+      : agreementDoc?.status === 'Verified'
+        ? 'Verified'
+        : agreementDoc?.status === 'Correction Needed'
+          ? 'Correction Needed'
+          : rawAgreementUrl || agreementDoc
+            ? 'Pending Review'
+            : 'Not Uploaded';
+
   return {
     vendor_id: String(raw?.vendor_id || 'VND001'),
     mobile: String(raw?.mobile || ''),
@@ -358,19 +484,40 @@ function normalizeSheetVendor(raw: any): VendorProfile {
     security_deposit_paid: Number(raw?.security_deposit_paid ?? 0),
     support_phone: String(raw?.support_phone || '+918000123456'),
     last_otp: String(raw?.last_otp || '4829'),
+    refresh_token: raw?.refresh_token ? String(raw.refresh_token) : undefined,
+    token_expires_at: raw?.token_expires_at
+      ? String(raw.token_expires_at)
+      : undefined,
 
-    // 5-Stage Onboarding & Lifecycle fields
+    // Onboarding, Coverage, Agreement & Login Governance fields
     owner_name: String(raw?.owner_name || raw?.name || ''),
+    email: raw?.email ? String(raw.email) : undefined,
+    alternate_mobile: raw?.alternate_mobile
+      ? String(raw.alternate_mobile)
+      : undefined,
+    gst_number: raw?.gst_number ? String(raw.gst_number) : undefined,
     business_type: raw?.business_type || 'Sole Proprietorship',
     registered_address: String(
       raw?.registered_address || 'Coimbatore, Tamil Nadu'
     ),
-    operating_locations: operatingLocations,
+    base_city: raw?.base_city ? String(raw.base_city) : undefined,
+    state: raw?.state ? String(raw.state) : undefined,
+    pincode: raw?.pincode ? String(raw.pincode) : undefined,
+    operating_locations: syncedOperatingLocations,
+    service_coverage: serviceCoverage,
     vehicle_types: vehicleTypes,
     service_types: serviceTypes,
     crew_capacity: Number(raw?.crew_capacity || 4),
     documents: normalizedDocs,
     agreement_url: rawAgreementUrl || undefined,
+    agreement_ref: raw?.agreement_ref
+      ? String(raw.agreement_ref)
+      : agreementDoc?.docNumber || undefined,
+    agreement_file_name: agreementDoc?.fileName || undefined,
+    agreement_status: normalizedAgreementStatus,
+    agreement_uploaded_at: raw?.agreement_uploaded_at
+      ? String(raw.agreement_uploaded_at)
+      : agreementDoc?.uploadedAt || undefined,
     onboarding_status: onboardingStatus,
     admin_notes: raw?.admin_notes ? String(raw.admin_notes) : undefined,
     correction_remarks: raw?.correction_remarks
@@ -379,6 +526,16 @@ function normalizeSheetVendor(raw: any): VendorProfile {
     reviewed_by: raw?.reviewed_by ? String(raw.reviewed_by) : undefined,
     reviewed_at: raw?.reviewed_at ? String(raw.reviewed_at) : undefined,
     is_activated: normalizeBoolean(raw?.is_activated, rawActive),
+    login_disabled_reason: raw?.login_disabled_reason
+      ? String(raw.login_disabled_reason)
+      : undefined,
+    last_login_at: raw?.last_login_at ? String(raw.last_login_at) : undefined,
+    login_updated_by: raw?.login_updated_by
+      ? String(raw.login_updated_by)
+      : undefined,
+    login_updated_at: raw?.login_updated_at
+      ? String(raw.login_updated_at)
+      : undefined,
   };
 }
 
@@ -498,6 +655,14 @@ export async function fetchAdminSheetData(
     ? json.vehicles.map(normalizeSheetVehicle)
     : [];
 
+  const cityStatesList: CityStateMaster[] | undefined = Array.isArray(
+    json.cityStates
+  )
+    ? json.cityStates
+        .map(normalizeSheetCityState)
+        .filter((item: CityStateMaster) => Boolean(item.city))
+    : undefined;
+
   const rawAccSettings = json.accountSettings;
   const parsedAccountSettings: AccountSettingsPayload | undefined =
     rawAccSettings && typeof rawAccSettings === 'object'
@@ -539,6 +704,7 @@ export async function fetchAdminSheetData(
     customers: customersList,
     inventory: inventoryList,
     vehicles: vehiclesList,
+    cityStates: cityStatesList,
     accountSettings: parsedAccountSettings,
     source: 'google_sheets_live',
     syncedAt: json.syncedAt || new Date().toISOString(),
@@ -645,6 +811,13 @@ export async function uploadPartnerAgreementToDrive(
       success: false,
       error:
         'Google Apps Script API URL is not configured. Saved locally until synced.',
+    };
+  }
+
+  if (input.fileSize && input.fileSize > MAX_AGREEMENT_PDF_BYTES) {
+    return {
+      success: false,
+      error: 'PDF file exceeds the 10 MB upload limit.',
     };
   }
 

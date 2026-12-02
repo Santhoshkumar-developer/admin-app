@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -9,87 +9,92 @@ import {
   Alert,
   KeyboardAvoidingView,
   Linking,
+  Platform,
+  StatusBar as RNStatusBar,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
-import { File } from 'expo-file-system';
+import * as Clipboard from 'expo-clipboard';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { AppHeader } from '../../src/components/AppHeader';
 import { LoadingDots } from '../../src/components/LoadingDots';
-import { CompanyLogo } from '../../src/components/CompanyLogo';
+import { CoverageSelector } from '../../src/components/CoverageSelector';
+import { CityPickerModal } from '../../src/components/CityPickerModal';
 import { useAdminStore } from '../../src/store/adminStore';
 import { uploadPartnerAgreementToDrive } from '../../src/services/sheetsApi';
 import { Colors, Shadows } from '../../src/theme/colors';
 import {
+  AgreementStatus,
   DocumentVerificationStatus,
   OnboardingStatus,
+  PartnerBusinessType,
   PartnerDocument,
+  VendorServiceCoverage,
 } from '../../src/types/models';
+import {
+  buildAgreementRequestMessage,
+  buildVendorCredentialsMessage,
+  deriveAgreementStatus,
+  extractDriveFolderId,
+  formatFileSize,
+  getDefaultServiceCoverage,
+  readPickedAssetAsBase64,
+  summarizeCoverage,
+  validateAgreementPdf,
+  validateServiceCoverage,
+} from '../../src/utils/pdfUpload';
 
-function extractDriveFolderId(rawInput: string): string {
-  const trimmed = rawInput.trim();
-  if (!trimmed) return '';
-  const match = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/);
-  if (match && match[1]) return match[1];
-  const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-  if (idParamMatch && idParamMatch[1]) return idParamMatch[1];
-  return trimmed;
-}
+type DetailTab = 'access' | 'coverage' | 'agreement' | 'profile';
 
-function formatFileSize(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
+const BUSINESS_TYPES: PartnerBusinessType[] = [
+  'Sole Proprietorship',
+  'Partnership',
+  'Private Limited',
+  'LLP',
+  'Individual',
+];
 
-async function readPickedAssetAsBase64(
-  asset: DocumentPicker.DocumentPickerAsset
-): Promise<string> {
-  if (asset.base64) {
-    return asset.base64.replace(/^data:[^;]+;base64,/, '');
-  }
-  if (asset.uri && asset.uri.startsWith('data:')) {
-    const idx = asset.uri.indexOf(';base64,');
-    if (idx !== -1) {
-      return asset.uri.slice(idx + 8);
-    }
-  }
-  try {
-    const fsFile = new File(asset.uri);
-    const b64 = await fsFile.base64();
-    if (b64) return b64;
-  } catch {
-    // Fallback to fetch + FileReader for web/blob URIs
-  }
-  const resp = await fetch(asset.uri);
-  const blob = await resp.blob();
-  return await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = String(reader.result || '');
-      resolve(result.replace(/^data:[^;]+;base64,/, ''));
-    };
-    reader.onerror = () => reject(new Error('Failed to read PDF file.'));
-    reader.readAsDataURL(blob);
-  });
-}
+const DEFAULT_VEHICLE_OPTIONS = [
+  'Tata Ace / 1 Ton',
+  'Pickup / 1.5 Ton',
+  '14 Ft Truck',
+  '17 Ft Truck',
+  '19 Ft Truck',
+  '24 Ft Container',
+  '32 Ft Container',
+];
 
-/**
- * 5-Stage Partner Lifecycle & Admin Verification / Approval Screen
- * 1) Business Details Check
- * 2) Document Submission Review
- * 3) Admin Verification
- * 4) Admin Approval (Approve / Reject / Request Corrections)
- * 5) Partner Activation (Login Access & Order acceptance)
- */
+const SERVICE_OPTIONS = [
+  'Home Relocation',
+  'Office Shifting',
+  'Intercity Moving',
+  'Vehicle Transport',
+  'Packing & Unpacking',
+  'Storage & Warehousing',
+];
+
+const SUSPEND_REASONS = [
+  'Pending Signed Agreement',
+  'Documents Expired',
+  'Wallet / Payment Hold',
+  'Policy / SLA Violation',
+];
+
 export default function PartnerDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const topInset = Math.max(
+    insets.top,
+    Platform.OS === 'android' ? RNStatusBar.currentHeight || 32 : 44
+  );
 
   const vendors = useAdminStore(state => state.vendors);
   const orders = useAdminStore(state => state.orders);
   const transactions = useAdminStore(state => state.transactions);
+  const vehicles = useAdminStore(state => state.vehicles);
+  const canManagePartners = useAdminStore(state => state.canManagePartners);
   const updatePartnerProfile = useAdminStore(
     state => state.updatePartnerProfile
   );
@@ -101,81 +106,459 @@ export default function PartnerDetailScreen() {
   const requestPartnerCorrections = useAdminStore(
     state => state.requestPartnerCorrections
   );
-  const togglePartnerActiveStatus = useAdminStore(
-    state => state.togglePartnerActiveStatus
+  const setPartnerLoginAccess = useAdminStore(
+    state => state.setPartnerLoginAccess
+  );
+  const revokePartnerSession = useAdminStore(
+    state => state.revokePartnerSession
   );
   const regeneratePartnerOtp = useAdminStore(
     state => state.regeneratePartnerOtp
   );
   const customApiUrl = useAdminStore(state => state.customApiUrl);
 
-  const vendorId = Array.isArray(id) ? id[0] : id || 'VND001';
-  const vendor =
-    vendors.find(v => v.vendor_id === vendorId) || vendors[0];
+  const canEdit = canManagePartners();
+  const vendorId = Array.isArray(id) ? id[0] : id || '';
+  const vendor = vendors.find(v => v.vendor_id === vendorId) || vendors[0];
 
-  // Editable KYC fields
-  const [name, setName] = useState(vendor.name);
-  const [mobile, setMobile] = useState(vendor.mobile);
-  const [ownerName, setOwnerName] = useState(vendor.owner_name || vendor.name);
-  const [legalName, setLegalName] = useState(vendor.legal_name);
-  const [tradeName, setTradeName] = useState(vendor.trade_name);
-  const [tier, setTier] = useState(vendor.tier);
+  const [activeTab, setActiveTab] = useState<DetailTab>('access');
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Editable Profile & Fleet fields
+  const [tradeName, setTradeName] = useState(vendor?.trade_name || '');
+  const [ownerName, setOwnerName] = useState(
+    vendor?.owner_name || vendor?.name || ''
+  );
+  const [legalName, setLegalName] = useState(vendor?.legal_name || '');
+  const [mobile, setMobile] = useState(vendor?.mobile || '');
+  const [alternateMobile, setAlternateMobile] = useState(
+    vendor?.alternate_mobile || ''
+  );
+  const [email, setEmail] = useState(vendor?.email || '');
+  const [gstNumber, setGstNumber] = useState(vendor?.gst_number || '');
+  const [businessType, setBusinessType] = useState<PartnerBusinessType>(
+    vendor?.business_type || 'Sole Proprietorship'
+  );
+  const [registeredAddress, setRegisteredAddress] = useState(
+    vendor?.registered_address || ''
+  );
+  const [baseCity, setBaseCity] = useState(vendor?.base_city || '');
+  const [stateName, setStateName] = useState(vendor?.state || '');
+  const [cityPickerVisible, setCityPickerVisible] = useState(false);
+  const [pincode, setPincode] = useState(vendor?.pincode || '');
+  const [tier, setTier] = useState(vendor?.tier || 'Bronze Vendor');
   const [depositReq, setDepositReq] = useState(
-    String(vendor.security_deposit_required)
+    String(vendor?.security_deposit_required ?? 30000)
   );
   const [depositPaid, setDepositPaid] = useState(
-    String(vendor.security_deposit_paid)
+    String(vendor?.security_deposit_paid ?? 0)
+  );
+  const [selectedVehicles, setSelectedVehicles] = useState<string[]>(
+    vendor?.vehicle_types && vendor.vehicle_types.length > 0
+      ? vendor.vehicle_types
+      : ['Tata Ace / 1 Ton']
+  );
+  const [crewCapacity, setCrewCapacity] = useState<number>(
+    vendor?.crew_capacity || 4
+  );
+  const [selectedServices, setSelectedServices] = useState<string[]>(
+    vendor?.service_types && vendor.service_types.length > 0
+      ? vendor.service_types
+      : ['Home Relocation']
   );
 
-  // Correction & Rejection input states
+  // Editable Service Coverage state
+  const [coverageDraft, setCoverageDraft] = useState<VendorServiceCoverage>(
+    vendor?.service_coverage ||
+      getDefaultServiceCoverage(vendor?.operating_locations)
+  );
+  const [savingCoverage, setSavingCoverage] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Approval / Correction / Rejection / Suspend states
   const [showCorrectionInput, setShowCorrectionInput] = useState(false);
   const [correctionNote, setCorrectionNote] = useState(
-    vendor.correction_remarks || ''
+    vendor?.correction_remarks || ''
   );
   const [showRejectInput, setShowRejectInput] = useState(false);
-  const [rejectReason, setRejectReason] = useState(vendor.admin_notes || '');
+  const [rejectReason, setRejectReason] = useState(vendor?.admin_notes || '');
+  const [showSuspendBox, setShowSuspendBox] = useState(false);
+  const [suspendReason, setSuspendReason] = useState(
+    vendor?.login_disabled_reason || SUSPEND_REASONS[0]
+  );
+  const [editingLoginMobile, setEditingLoginMobile] = useState(false);
+  const [loginMobileDraft, setLoginMobileDraft] = useState(
+    vendor?.mobile || ''
+  );
+  const [actionLoading, setActionLoading] = useState<
+    'approve' | 'correct' | 'reject' | 'login' | 'revoke' | null
+  >(null);
 
-  // Partner Agreement Upload state (outside onboarding form)
-  const [agreementRef, setAgreementRef] = useState('');
+  // PDF Agreement state
+  const [agreementRef, setAgreementRef] = useState(vendor?.agreement_ref || '');
   const [pickedPdf, setPickedPdf] =
     useState<DocumentPicker.DocumentPickerAsset | null>(null);
   const [driveFolderInput, setDriveFolderInput] = useState('');
   const [showDriveFolderConfig, setShowDriveFolderConfig] = useState(false);
   const [isUploadingAgreement, setIsUploadingAgreement] = useState(false);
-
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-
-  const partnerOrders = orders.filter(o => o.vendor_id === vendor.vendor_id);
-  const partnerTxns = transactions.filter(
-    t => t.vendor_id === vendor.vendor_id
+  const [docRemarkDraft, setDocRemarkDraft] = useState(
+    'Please re-upload a clear signed PDF copy.'
   );
+  const [docCorrectionTargetId, setDocCorrectionTargetId] = useState<
+    string | null
+  >(null);
+
+  useEffect(() => {
+    if (!vendor) return;
+    setTradeName(vendor.trade_name || vendor.name);
+    setOwnerName(vendor.owner_name || vendor.name);
+    setLegalName(vendor.legal_name || '');
+    setMobile(vendor.mobile || '');
+    setLoginMobileDraft(vendor.mobile || '');
+    setAlternateMobile(vendor.alternate_mobile || '');
+    setEmail(vendor.email || '');
+    setGstNumber(vendor.gst_number || '');
+    setBusinessType(vendor.business_type || 'Sole Proprietorship');
+    setRegisteredAddress(vendor.registered_address || '');
+    setBaseCity(vendor.base_city || '');
+    setStateName(vendor.state || '');
+    setPincode(vendor.pincode || '');
+    setTier(vendor.tier || 'Bronze Vendor');
+    setDepositReq(String(vendor.security_deposit_required ?? 30000));
+    setDepositPaid(String(vendor.security_deposit_paid ?? 0));
+    setSelectedVehicles(
+      vendor.vehicle_types && vendor.vehicle_types.length > 0
+        ? vendor.vehicle_types
+        : ['Tata Ace / 1 Ton']
+    );
+    setCrewCapacity(vendor.crew_capacity || 4);
+    setSelectedServices(
+      vendor.service_types && vendor.service_types.length > 0
+        ? vendor.service_types
+        : ['Home Relocation']
+    );
+    setCoverageDraft(
+      vendor.service_coverage ||
+        getDefaultServiceCoverage(vendor.operating_locations)
+    );
+    setAgreementRef(vendor.agreement_ref || '');
+  }, [vendor?.vendor_id]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3500);
   };
 
-  const handleSaveProfile = async () => {
-    await updatePartnerProfile(vendor.vendor_id, {
-      name: name.trim(),
-      owner_name: ownerName.trim(),
-      mobile: mobile.replace(/\D/g, ''),
-      legal_name: legalName.trim(),
-      trade_name: tradeName.trim(),
-      tier,
-      security_deposit_required: Number(depositReq) || 30000,
-      security_deposit_paid: Number(depositPaid) || 0,
-    });
-    showToast('Business details and deposit settings saved!');
+  if (!vendor) {
+    return (
+      <View style={[styles.screen, { justifyContent: 'center', alignItems: 'center', padding: 24 }]}>
+        <StatusBar style="light" />
+        <Ionicons name="person-outline" size={48} color={Colors.white} />
+        <Text style={{ color: Colors.white, fontSize: 16, fontWeight: '800', marginTop: 12 }}>
+          Partner Not Found
+        </Text>
+        <TouchableOpacity
+          style={[styles.primaryPillBtn, { marginTop: 16, paddingHorizontal: 24, flex: 0 }]}
+          onPress={() => router.replace('/(tabs)/partners')}
+        >
+          <Text style={styles.primaryPillText}>Back to Partners</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  const partnerOrders = orders.filter(o => o.vendor_id === vendor.vendor_id);
+  const partnerTxns = transactions.filter(
+    t => t.vendor_id === vendor.vendor_id
+  );
+  const status: OnboardingStatus =
+    vendor.onboarding_status ||
+    (vendor.active ? 'Approved' : 'Pending Verification');
+  const agreementStatus: AgreementStatus = deriveAgreementStatus(vendor);
+  const coverageSummary = summarizeCoverage(
+    vendor.service_coverage,
+    vendor.operating_locations
+  );
+
+  // Readiness Score out of 4
+  const hasBasics = Boolean(vendor.trade_name || vendor.name) && Boolean(vendor.mobile);
+  const hasCoverage = Boolean(
+    vendor.service_coverage
+      ? (vendor.service_coverage.intra_city_enabled &&
+          vendor.service_coverage.intra_city_cities.length > 0) ||
+        (vendor.service_coverage.inter_city_enabled &&
+          vendor.service_coverage.inter_city_pickup_cities.length > 0)
+      : (vendor.operating_locations || []).length > 0
+  );
+  const hasAgreement =
+    agreementStatus === 'Verified' || agreementStatus === 'Pending Review';
+  const isLoginReady = Boolean(vendor.active);
+  const readinessScore =
+    (hasBasics ? 1 : 0) +
+    (hasCoverage ? 1 : 0) +
+    (hasAgreement ? 1 : 0) +
+    (isLoginReady ? 1 : 0);
+
+  const hasActiveSession = Boolean(
+    vendor.refresh_token &&
+      vendor.token_expires_at &&
+      new Date(vendor.token_expires_at).getTime() > Date.now()
+  );
+
+  const availableVehicleNames =
+    vehicles.filter(v => v.active && !v.is_deleted).length > 0
+      ? vehicles.filter(v => v.active && !v.is_deleted).map(v => v.name)
+      : DEFAULT_VEHICLE_OPTIONS;
+
+  const getAgreementBadgeStyle = (st: AgreementStatus) => {
+    switch (st) {
+      case 'Verified':
+        return { bg: Colors.emeraldLight, text: Colors.emeraldDark };
+      case 'Pending Review':
+        return { bg: Colors.amberLight, text: Colors.amberDark };
+      case 'Correction Needed':
+        return { bg: Colors.roseLight, text: Colors.roseDark };
+      default:
+        return { bg: Colors.surfaceMuted, text: Colors.textSecondary };
+    }
   };
 
-  const handleDocStatusChange = async (
-    docId: string,
-    status: DocumentVerificationStatus,
-    remarks?: string
+  const getStatusBadgeStyle = () => {
+    switch (status) {
+      case 'Approved':
+        return { bg: Colors.emeraldLight, text: Colors.emeraldDark };
+      case 'Pending Verification':
+        return { bg: Colors.amberLight, text: Colors.amberDark };
+      case 'Correction Requested':
+        return { bg: Colors.brandOrangeLight, text: Colors.brandOrange };
+      case 'Rejected':
+        return { bg: Colors.roseLight, text: Colors.roseDark };
+      default:
+        return { bg: Colors.surfaceMuted, text: Colors.navyDeep };
+    }
+  };
+
+  const badgeStyle = getStatusBadgeStyle();
+  const agreementBadge = getAgreementBadgeStyle(agreementStatus);
+
+  const handleBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/partners');
+    }
+  };
+
+  const confirmIfAgreementMissing = (
+    actionLabel: string,
+    onProceed: () => void
   ) => {
-    await reviewPartnerDocument(vendor.vendor_id, docId, status, remarks);
-    showToast(`Document marked as ${status}`);
+    if (agreementStatus !== 'Verified') {
+      Alert.alert(
+        'PDF Agreement Not Verified',
+        `Current agreement status is "${agreementStatus}". Are you sure you want to ${actionLabel} before collecting/verifying the signed PDF agreement?`,
+        [
+          {
+            text: 'Go to Agreement',
+            onPress: () => setActiveTab('agreement'),
+          },
+          {
+            text: 'Proceed Anyway',
+            style: 'destructive',
+            onPress: onProceed,
+          },
+        ]
+      );
+      return;
+    }
+    onProceed();
+  };
+
+  const executeApprovePartner = async () => {
+    if (actionLoading) return;
+    setActionLoading('approve');
+    try {
+      await approvePartner(vendor.vendor_id, {
+        tier,
+        depositReq: Number(depositReq) || 30000,
+        depositPaid: Number(depositPaid) || 0,
+        adminNotes:
+          'Approved. Business details, coverage and onboarding reviewed.',
+      });
+      showToast(
+        `Partner Approved & Activated! Login enabled on +91 ${vendor.mobile}.`
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to approve partner.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleApprovePartner = () => {
+    confirmIfAgreementMissing('approve & activate this vendor', () => {
+      executeApprovePartner();
+    });
+  };
+
+  const handleRequestCorrections = async () => {
+    if (actionLoading) return;
+    if (!correctionNote.trim()) {
+      showToast('Please enter correction remarks for the partner.');
+      return;
+    }
+    setActionLoading('correct');
+    try {
+      await requestPartnerCorrections(vendor.vendor_id, correctionNote.trim());
+      setShowCorrectionInput(false);
+      showToast('Correction request saved. Vendor login access held.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleRejectPartner = async () => {
+    if (actionLoading) return;
+    if (!rejectReason.trim()) {
+      showToast('Please enter a rejection reason.');
+      return;
+    }
+    setActionLoading('reject');
+    try {
+      await rejectPartner(vendor.vendor_id, rejectReason.trim());
+      setShowRejectInput(false);
+      showToast('Partner application rejected. Login access blocked.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleEnableLogin = () => {
+    confirmIfAgreementMissing('enable Vendor App login access', async () => {
+      setActionLoading('login');
+      try {
+        await setPartnerLoginAccess(vendor.vendor_id, true);
+        setShowSuspendBox(false);
+        showToast(`Vendor App login ENABLED for +91 ${vendor.mobile}.`);
+      } finally {
+        setActionLoading(null);
+      }
+    });
+  };
+
+  const handleConfirmSuspendLogin = async () => {
+    setActionLoading('login');
+    try {
+      await setPartnerLoginAccess(
+        vendor.vendor_id,
+        false,
+        suspendReason.trim() || 'Suspended by Admin'
+      );
+      setShowSuspendBox(false);
+      showToast('Vendor App login SUSPENDED & active session revoked.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleRevokeSession = async () => {
+    setActionLoading('revoke');
+    try {
+      await revokePartnerSession(vendor.vendor_id);
+      showToast('Active Vendor App session revoked. Vendor must re-verify OTP.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleRotateOtp = async () => {
+    const code = await regeneratePartnerOtp(vendor.vendor_id);
+    showToast(`New 4-digit Vendor Login OTP generated: ${code}`);
+  };
+
+  const handleSaveLoginMobile = async () => {
+    const clean = loginMobileDraft.replace(/\D/g, '');
+    if (clean.length !== 10) {
+      Alert.alert('Invalid Mobile', 'Enter a valid 10-digit mobile number.');
+      return;
+    }
+    try {
+      await updatePartnerProfile(vendor.vendor_id, { mobile: clean });
+      setMobile(clean);
+      setEditingLoginMobile(false);
+      showToast(
+        `Login mobile updated to +91 ${clean}. Active session revoked & new OTP issued.`
+      );
+    } catch (err: any) {
+      Alert.alert('Update Failed', err?.message || 'Unable to update mobile.');
+    }
+  };
+
+  const handleCopyCredentials = async () => {
+    try {
+      await Clipboard.setStringAsync(buildVendorCredentialsMessage(vendor));
+      showToast('Vendor login credentials copied to clipboard!');
+    } catch {
+      showToast('Unable to copy to clipboard.');
+    }
+  };
+
+  const handleCopyAgreementRequest = async () => {
+    try {
+      await Clipboard.setStringAsync(buildAgreementRequestMessage(vendor));
+      showToast('Agreement request message copied! Paste in WhatsApp/SMS.');
+    } catch {
+      showToast('Unable to copy message.');
+    }
+  };
+
+  const handleSaveCoverage = async () => {
+    const check = validateServiceCoverage(coverageDraft);
+    if (!check.valid) {
+      Alert.alert('Incomplete Coverage', check.error || 'Check coverage fields.');
+      return;
+    }
+    setSavingCoverage(true);
+    try {
+      await updatePartnerProfile(vendor.vendor_id, {
+        service_coverage: coverageDraft,
+      });
+      showToast('Intra-City & Inter-City coverage saved and synced!');
+    } finally {
+      setSavingCoverage(false);
+    }
+  };
+
+  const handleSaveProfile = async () => {
+    setSavingProfile(true);
+    try {
+      await updatePartnerProfile(vendor.vendor_id, {
+        name: ownerName.trim() || vendor.name,
+        owner_name: ownerName.trim(),
+        legal_name: legalName.trim() || tradeName.trim(),
+        trade_name: tradeName.trim(),
+        mobile: mobile.replace(/\D/g, ''),
+        alternate_mobile: alternateMobile.replace(/\D/g, '') || undefined,
+        email: email.trim() || undefined,
+        gst_number: gstNumber.trim().toUpperCase() || undefined,
+        business_type: businessType,
+        registered_address: registeredAddress.trim(),
+        base_city: baseCity.trim() || undefined,
+        state: stateName.trim() || undefined,
+        pincode: pincode.trim() || undefined,
+        tier,
+        security_deposit_required: Number(depositReq) || 30000,
+        security_deposit_paid: Number(depositPaid) || 0,
+        vehicle_types: selectedVehicles,
+        crew_capacity: Number(crewCapacity) || 4,
+        service_types: selectedServices,
+      });
+      showToast('Vendor business & fleet profile saved!');
+    } catch (err: any) {
+      Alert.alert('Save Failed', err?.message || 'Unable to save profile.');
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
   const handlePickAgreementPdf =
@@ -190,6 +573,11 @@ export default function PartnerDetailScreen() {
           return null;
         }
         const asset = res.assets[0];
+        const validation = validateAgreementPdf(asset);
+        if (!validation.valid) {
+          Alert.alert('Invalid PDF File', validation.error || 'Select a PDF <= 10 MB.');
+          return null;
+        }
         setPickedPdf(asset);
         return asset;
       } catch (err: any) {
@@ -201,15 +589,9 @@ export default function PartnerDetailScreen() {
       }
     };
 
-  const handleUploadPartnerAgreement = async () => {
-    if (isUploadingAgreement) return;
-
-    let targetAsset = pickedPdf;
-    if (!targetAsset) {
-      targetAsset = await handlePickAgreementPdf();
-      if (!targetAsset) return;
-    }
-
+  const performAgreementUpload = async (
+    targetAsset: DocumentPicker.DocumentPickerAsset
+  ) => {
     setIsUploadingAgreement(true);
     try {
       const docId = `DOC-AGR-${Date.now()}`;
@@ -237,7 +619,16 @@ export default function PartnerDetailScreen() {
         customApiUrl
       );
 
+      if (!driveRes.success) {
+        Alert.alert(
+          'Google Drive Upload Failed',
+          driveRes.error || 'Could not upload PDF to Google Drive. Check Apps Script deployment.'
+        );
+        return;
+      }
+
       const resolvedFileUrl = driveRes.fileUrl || driveRes.driveUrl;
+      const uploadedAt = new Date().toISOString();
       const newDoc: PartnerDocument = {
         id: docId,
         category: 'business',
@@ -245,7 +636,7 @@ export default function PartnerDetailScreen() {
         docNumber,
         fileName,
         status: 'Pending',
-        uploadedAt: new Date().toISOString(),
+        uploadedAt,
         fileUrl: resolvedFileUrl,
         driveFileId: driveRes.driveFileId,
         driveUrl: resolvedFileUrl,
@@ -259,25 +650,20 @@ export default function PartnerDetailScreen() {
       );
       await updatePartnerProfile(vendor.vendor_id, {
         documents: [newDoc, ...existingDocs],
-        ...(resolvedFileUrl ? { agreement_url: resolvedFileUrl } : {}),
+        agreement_url: resolvedFileUrl,
+        agreement_ref: docNumber,
+        agreement_file_name: fileName,
+        agreement_status: 'Pending Review',
+        agreement_uploaded_at: uploadedAt,
       });
 
-      setAgreementRef('');
       setPickedPdf(null);
-
-      if (driveRes.success) {
-        showToast(
-          `Partner Agreement PDF uploaded to Google Drive (${
-            driveRes.folderName || 'PackerSolutions Partner Agreements'
-          })!`
-        );
-      } else {
-        showToast(
-          `Saved locally (${
-            driveRes.error || 'Deploy updated Apps Script for Drive upload'
-          })`
-        );
-      }
+      setAgreementRef(docNumber);
+      showToast(
+        `Agreement PDF uploaded to Google Drive (${
+          driveRes.folderName || 'PackerSolutions Partner Agreements'
+        })!`
+      );
     } catch (err: any) {
       Alert.alert(
         'Upload Failed',
@@ -288,1178 +674,1513 @@ export default function PartnerDetailScreen() {
     }
   };
 
-  const [actionLoading, setActionLoading] = useState<'approve' | 'correct' | 'reject' | null>(null);
+  const handleUploadPartnerAgreement = async () => {
+    if (isUploadingAgreement) return;
+    let targetAsset = pickedPdf;
+    if (!targetAsset) {
+      targetAsset = await handlePickAgreementPdf();
+      if (!targetAsset) return;
+    }
 
-  const handleApprovePartner = async () => {
-    if (actionLoading) return;
-    setActionLoading('approve');
-    try {
-      await approvePartner(vendor.vendor_id, {
-        tier,
-        depositReq: Number(depositReq) || 30000,
-        depositPaid: Number(depositPaid) || 0,
-        adminNotes: 'Approved. All documents, capability and KYC verified.',
-      });
-      showToast(
-        `Partner Approved & Activated! Login access enabled on +91 ${vendor.mobile}.`
+    const alreadyHasAgreement = Boolean(
+      vendor.agreement_url ||
+        (vendor.documents || []).some(d =>
+          d.title.toLowerCase().includes('agreement')
+        )
+    );
+    if (alreadyHasAgreement) {
+      Alert.alert(
+        'Replace Existing Agreement PDF?',
+        'This partner already has a Partner Agreement on file. Replace it with the newly selected PDF?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Replace PDF',
+            onPress: () => performAgreementUpload(targetAsset!),
+          },
+        ]
       );
-    } catch (err: any) {
-      showToast(err?.message || 'Failed to approve partner.');
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const handleRequestCorrections = async () => {
-    if (actionLoading) return;
-    if (!correctionNote.trim()) {
-      showToast('Please enter correction remarks for the partner.');
       return;
     }
-    setActionLoading('correct');
-    try {
-      await requestPartnerCorrections(vendor.vendor_id, correctionNote.trim());
-      setShowCorrectionInput(false);
-      showToast('Correction request sent to partner. Login access held.');
-    } finally {
-      setActionLoading(null);
-    }
+    await performAgreementUpload(targetAsset);
   };
 
-  const handleRejectPartner = async () => {
-    if (actionLoading) return;
-    if (!rejectReason.trim()) {
-      showToast('Please enter rejection reason.');
-      return;
-    }
-    setActionLoading('reject');
-    try {
-      await rejectPartner(vendor.vendor_id, rejectReason.trim());
-      setShowRejectInput(false);
-      showToast('Partner application rejected. Login access blocked.');
-    } finally {
-      setActionLoading(null);
-    }
+  const handleDocStatusChange = async (
+    docId: string,
+    nextStatus: DocumentVerificationStatus,
+    remarks?: string
+  ) => {
+    await reviewPartnerDocument(vendor.vendor_id, docId, nextStatus, remarks);
+    setDocCorrectionTargetId(null);
+    showToast(`Document marked as ${nextStatus}.`);
   };
-
-  const handleRotateOtp = async () => {
-    const code = await regeneratePartnerOtp(vendor.vendor_id);
-    showToast(`New 4-Digit Login OTP generated: ${code}`);
-  };
-
-  const status: OnboardingStatus =
-    vendor.onboarding_status || (vendor.active ? 'Approved' : 'Pending Verification');
-
-  const getStatusBadgeStyle = () => {
-    switch (status) {
-      case 'Approved':
-        return { bg: '#ECFDF5', text: Colors.emeraldDark, border: '#A7F3D0' };
-      case 'Pending Verification':
-        return { bg: '#FFFBEB', text: '#B45309', border: '#FDE68A' };
-      case 'Correction Requested':
-        return { bg: '#FFF7ED', text: '#C2410C', border: '#FED7AA' };
-      case 'Rejected':
-        return { bg: '#FEF2F2', text: Colors.roseDark, border: '#FECACA' };
-      default:
-        return { bg: '#F1F5F9', text: Colors.navyDeep, border: Colors.border };
-    }
-  };
-
-  const badgeStyle = getStatusBadgeStyle();
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior="padding">
-      <AppHeader
-        title="Partner KYC & Verification"
-        subtitle={`${vendor.name} • ${vendor.vendor_id}`}
-        showBack
-      />
+      <StatusBar style="light" />
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
-      >
-        {toastMsg && (
-          <View style={styles.toastBanner}>
-            <Ionicons
-              name="checkmark-circle"
-              size={18}
-              color={Colors.emeraldDark}
-            />
-            <Text style={styles.toastText}>{toastMsg}</Text>
-          </View>
-        )}
+      {/* TOP NAVY HEADER (Reference UI Header + Live Status Pill) */}
+      <View style={[styles.topHero, { paddingTop: topInset + 10 }]}>
+        <View style={styles.topNavRow}>
+          <TouchableOpacity
+            style={styles.headerBackBtn}
+            onPress={handleBack}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="arrow-back" size={20} color={Colors.white} />
+          </TouchableOpacity>
 
-        {/* Top Hero Banner with Company Logo & Status */}
-        <View style={styles.heroBanner}>
-          <CompanyLogo size={52} elevated />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.heroTitle}>{vendor.trade_name || vendor.name}</Text>
-            <Text style={styles.heroSub}>
-              ID: {vendor.vendor_id} • {vendor.tier}
+          <Text style={styles.headerCenterTitle}>Partner Profile</Text>
+
+          <TouchableOpacity
+            disabled={!canEdit}
+            onPress={() => {
+              setActiveTab('access');
+              if (vendor.active) {
+                setShowSuspendBox(true);
+              } else {
+                handleEnableLogin();
+              }
+            }}
+            style={[
+              styles.headerStatusPill,
+              {
+                backgroundColor: vendor.active
+                  ? Colors.emerald
+                  : Colors.amberGold,
+              },
+            ]}
+            activeOpacity={0.85}
+          >
+            <Text
+              style={[
+                styles.headerStatusPillText,
+                { color: vendor.active ? Colors.white : Colors.navyDeep },
+              ]}
+            >
+              {vendor.active ? 'Active' : 'Locked'}
             </Text>
-            <View style={styles.badgeRow}>
-              <View
-                style={[
-                  styles.statusBadge,
-                  {
-                    backgroundColor: badgeStyle.bg,
-                    borderColor: badgeStyle.border,
-                  },
-                ]}
-              >
-                <Text
-                  style={[styles.statusBadgeText, { color: badgeStyle.text }]}
-                >
-                  {status}
-                </Text>
-              </View>
+            <View style={styles.headerStatusCircle}>
+              <Ionicons
+                name={vendor.active ? 'lock-open' : 'lock-closed'}
+                size={11}
+                color={vendor.active ? Colors.emeraldDark : Colors.roseDark}
+              />
+            </View>
+          </TouchableOpacity>
+        </View>
 
-              <View
-                style={[
-                  styles.statusBadge,
-                  {
-                    backgroundColor: vendor.active ? '#ECFDF5' : '#FEF2F2',
-                    borderColor: vendor.active ? '#A7F3D0' : '#FECACA',
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.statusBadgeText,
-                    {
-                      color: vendor.active
-                        ? Colors.emeraldDark
-                        : Colors.roseDark,
-                    },
-                  ]}
-                >
-                  {vendor.active ? 'Login Active' : 'Login Locked'}
-                </Text>
-              </View>
+        <View style={styles.heroIdentityBlock}>
+          <Text style={styles.heroCompanyName} numberOfLines={1}>
+            {vendor.trade_name || vendor.name}
+          </Text>
+          <Text style={styles.heroMetaLine}>
+            #{vendor.vendor_id} • +91 {vendor.mobile} • {vendor.tier}
+          </Text>
+        </View>
+      </View>
+
+      {/* ROUNDED WHITE SHEET WITH OVERLAPPING READINESS RING */}
+      <View style={styles.sheetOuter}>
+        <View style={styles.floatingRingWrap}>
+          <View style={styles.floatingRingOuter}>
+            <View
+              style={[
+                styles.floatingRingInner,
+                {
+                  borderColor:
+                    readinessScore === 4 ? Colors.emerald : Colors.amberGold,
+                },
+              ]}
+            >
+              <Text style={styles.floatingRingValue}>{readinessScore}/4</Text>
+              <Text style={styles.floatingRingLabel}>Ready</Text>
             </View>
           </View>
         </View>
 
-        {/* 4-Stage Onboarding Progress Tracker */}
-        <View style={styles.card}>
-          <Text style={styles.cardSectionLabel}>
-            ONBOARDING LIFECYCLE PROGRESS
-          </Text>
-          <View style={styles.lifecycleRow}>
-            {[
-              {
-                stage: 1,
-                title: 'Business Details',
-                isDone: true,
-                current: false,
-              },
-              {
-                stage: 2,
-                title: 'Admin Verification',
-                isDone: status === 'Approved',
-                current: status === 'Pending Verification',
-              },
-              {
-                stage: 3,
-                title: 'Admin Approval',
-                isDone: status === 'Approved',
-                current:
-                  status === 'Pending Verification' ||
-                  status === 'Correction Requested',
-              },
-              {
-                stage: 4,
-                title: 'Partner Activation',
-                isDone: status === 'Approved' && vendor.active,
-                current: status === 'Approved' && !vendor.active,
-              },
-            ].map(item => (
-              <View key={item.stage} style={styles.lifecycleItem}>
-                <View
-                  style={[
-                    styles.lifecycleCircle,
-                    item.isDone && styles.lifecycleCircleDone,
-                    item.current && styles.lifecycleCircleCurrent,
-                  ]}
-                >
-                  {item.isDone ? (
-                    <Ionicons name="checkmark" size={13} color="#FFFFFF" />
-                  ) : (
-                    <Text
-                      style={[
-                        styles.lifecycleNum,
-                        item.current && styles.lifecycleNumCurrent,
-                      ]}
-                    >
-                      {item.stage}
-                    </Text>
-                  )}
-                </View>
+        <View style={styles.sheetHandle} />
+
+        {/* 4 Clean Section Pill Tabs */}
+        <View style={styles.tabBar}>
+          {[
+            { id: 'access' as DetailTab, label: 'Access' },
+            { id: 'coverage' as DetailTab, label: 'Coverage' },
+            { id: 'agreement' as DetailTab, label: 'Agreement' },
+            { id: 'profile' as DetailTab, label: 'Profile' },
+          ].map(t => {
+            const active = activeTab === t.id;
+            return (
+              <TouchableOpacity
+                key={t.id}
+                style={[styles.tabPill, active && styles.tabPillActive]}
+                onPress={() => setActiveTab(t.id)}
+              >
                 <Text
                   style={[
-                    styles.lifecycleText,
-                    item.isDone && styles.lifecycleTextDone,
-                    item.current && styles.lifecycleTextCurrent,
+                    styles.tabPillText,
+                    active && styles.tabPillTextActive,
                   ]}
-                  numberOfLines={1}
                 >
-                  {item.title}
+                  {t.label}
                 </Text>
-              </View>
-            ))}
-          </View>
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
-        {/* STAGE 4: ADMIN APPROVAL DECISION PANEL */}
-        <View
-          style={[
-            styles.card,
-            {
-              borderColor:
-                status === 'Approved' ? Colors.emerald : Colors.amberGold,
-              borderWidth: 1.5,
-            },
-          ]}
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
-          <View style={styles.cardHeader}>
-            <MaterialCommunityIcons
-              name="gavel"
-              size={20}
-              color={status === 'Approved' ? Colors.emeraldDark : Colors.amberGold}
-            />
-            <Text style={styles.cardTitle}>
-              Stage 3: Admin Approval & Decision
-            </Text>
-          </View>
-
-          {status === 'Approved' ? (
-            <View style={styles.approvedNotice}>
+          {toastMsg && (
+            <View style={styles.toastBanner}>
               <Ionicons
                 name="checkmark-circle"
-                size={22}
+                size={18}
                 color={Colors.emeraldDark}
               />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.approvedTitle}>
-                  Partner Approved & Activated
-                </Text>
-                <Text style={styles.approvedSub}>
-                  Reviewed by {vendor.reviewed_by || 'Admin'} on{' '}
-                  {vendor.reviewed_at
-                    ? new Date(vendor.reviewed_at).toLocaleDateString()
-                    : 'System verification'}
-                  . Partner can accept orders and sign in via mobile.
-                </Text>
+              <Text style={styles.toastText}>{toastMsg}</Text>
+            </View>
+          )}
+
+          {!canEdit && (
+            <View style={styles.readOnlyBanner}>
+              <Ionicons
+                name="eye-outline"
+                size={16}
+                color={Colors.amberDark}
+              />
+              <Text style={styles.readOnlyText}>
+                Read-only view. Only Super Admin or Dispatch Manager can modify
+                onboarding, coverage, agreements, or vendor login access.
+              </Text>
+            </View>
+          )}
+
+          {/* =============================================================== */}
+          {/* TAB 1: ACCESS & APPROVAL                                        */}
+          {/* =============================================================== */}
+          {activeTab === 'access' && (
+            <View style={styles.sectionStack}>
+              {/* Reference-style Dual-Column Summary Card */}
+              <View
+                style={[
+                  styles.cleanCard,
+                  {
+                    borderColor:
+                      status === 'Approved'
+                        ? Colors.emerald
+                        : Colors.brandBlue,
+                    borderWidth: 1.5,
+                  },
+                ]}
+              >
+                <View style={styles.cardTopSplit}>
+                  <Text style={styles.accentIdTitle}>
+                    Partner #{vendor.vendor_id}
+                  </Text>
+                  <View
+                    style={[
+                      styles.statusChip,
+                      { backgroundColor: badgeStyle.bg },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusChipText,
+                        { color: badgeStyle.text },
+                      ]}
+                    >
+                      {status}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.dualColGrid}>
+                  <View style={styles.dualColItem}>
+                    <View
+                      style={[
+                        styles.miniCircle,
+                        { backgroundColor: Colors.brandBlueLight },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="map-marker-path"
+                        size={16}
+                        color={Colors.brandBlue}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.dualColLabel}>Coverage</Text>
+                      <Text style={styles.dualColVal} numberOfLines={2}>
+                        {coverageSummary.shortLine}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.dualColItem}>
+                    <View
+                      style={[
+                        styles.miniCircle,
+                        { backgroundColor: agreementBadge.bg },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="file-pdf-box"
+                        size={16}
+                        color={agreementBadge.text}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.dualColLabel}>PDF Agreement</Text>
+                      <Text style={styles.dualColVal}>{agreementStatus}</Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View style={styles.dashedDivider} />
+
+                {status === 'Approved' ? (
+                  <View style={styles.approvedBanner}>
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={20}
+                      color={Colors.emeraldDark}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.approvedTitle}>
+                        Onboarding Approved
+                      </Text>
+                      <Text style={styles.approvedSub}>
+                        Reviewed by {vendor.reviewed_by || 'Admin'}
+                        {vendor.reviewed_at
+                          ? ` on ${new Date(vendor.reviewed_at).toLocaleDateString()}`
+                          : ''}
+                      </Text>
+                    </View>
+                  </View>
+                ) : (
+                  canEdit && (
+                    <View>
+                      <View style={styles.pillDualRow}>
+                        <TouchableOpacity
+                          style={styles.secondaryPillBtn}
+                          onPress={() => {
+                            setShowCorrectionInput(prev => !prev);
+                            setShowRejectInput(false);
+                          }}
+                        >
+                          <Text style={styles.secondaryPillText}>
+                            Corrections
+                          </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[
+                            styles.primaryPillBtn,
+                            { backgroundColor: Colors.emeraldDark },
+                          ]}
+                          onPress={handleApprovePartner}
+                          disabled={actionLoading !== null}
+                        >
+                          {actionLoading === 'approve' ? (
+                            <LoadingDots color={Colors.white} size={5} />
+                          ) : (
+                            <>
+                              <Ionicons
+                                name="checkmark-done"
+                                size={16}
+                                color={Colors.white}
+                              />
+                              <Text style={styles.primaryPillText}>
+                                Approve & Activate
+                              </Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+                      </View>
+
+                      <TouchableOpacity
+                        style={styles.subtleRejectLink}
+                        onPress={() => {
+                          setShowRejectInput(prev => !prev);
+                          setShowCorrectionInput(false);
+                        }}
+                      >
+                        <Text style={styles.subtleRejectText}>
+                          Reject Onboarding Application
+                        </Text>
+                      </TouchableOpacity>
+
+                      {showCorrectionInput && (
+                        <View style={styles.inlineActionBox}>
+                          <Text style={styles.label}>
+                            CORRECTION REMARKS FOR PARTNER
+                          </Text>
+                          <TextInput
+                            style={[styles.input, { minHeight: 60 }]}
+                            value={correctionNote}
+                            onChangeText={setCorrectionNote}
+                            placeholder="Specify missing agreement or profile corrections..."
+                            placeholderTextColor={Colors.textMuted}
+                            multiline
+                          />
+                          <TouchableOpacity
+                            style={[
+                              styles.primaryPillBtn,
+                              { backgroundColor: Colors.brandOrange, flex: 0 },
+                            ]}
+                            onPress={handleRequestCorrections}
+                            disabled={actionLoading !== null}
+                          >
+                            <Text style={styles.primaryPillText}>
+                              Send Correction Request
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+
+                      {showRejectInput && (
+                        <View style={styles.inlineActionBox}>
+                          <Text style={[styles.label, { color: Colors.roseDark }]}>
+                            REASON FOR REJECTION
+                          </Text>
+                          <TextInput
+                            style={[styles.input, { minHeight: 60 }]}
+                            value={rejectReason}
+                            onChangeText={setRejectReason}
+                            placeholder="Enter official rejection reason..."
+                            placeholderTextColor={Colors.textMuted}
+                            multiline
+                          />
+                          <TouchableOpacity
+                            style={[
+                              styles.primaryPillBtn,
+                              { backgroundColor: Colors.roseDark, flex: 0 },
+                            ]}
+                            onPress={handleRejectPartner}
+                            disabled={actionLoading !== null}
+                          >
+                            <Text style={styles.primaryPillText}>
+                              Confirm Rejection
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+                  )
+                )}
+              </View>
+
+              {/* VENDOR APP LOGIN ACCESS GOVERNANCE CARD */}
+              <View style={styles.cleanCard}>
+                <View style={styles.cardTopSplit}>
+                  <Text style={styles.accentIdTitle}>
+                    Vendor App Login Access
+                  </Text>
+                  <View
+                    style={[
+                      styles.statusChip,
+                      {
+                        backgroundColor: vendor.active
+                          ? Colors.emeraldLight
+                          : Colors.roseLight,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusChipText,
+                        {
+                          color: vendor.active
+                            ? Colors.emeraldDark
+                            : Colors.roseDark,
+                        },
+                      ]}
+                    >
+                      {vendor.active ? 'Login Enabled' : 'Login Locked'}
+                    </Text>
+                  </View>
+                </View>
+
+                {!vendor.active && vendor.login_disabled_reason ? (
+                  <View style={styles.suspendReasonBanner}>
+                    <Ionicons
+                      name="lock-closed"
+                      size={15}
+                      color={Colors.roseDark}
+                    />
+                    <Text style={styles.suspendReasonText}>
+                      Reason: {vendor.login_disabled_reason}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {/* Login Mobile & OTP Grid */}
+                <View style={styles.credentialsBox}>
+                  <View style={styles.credCol}>
+                    <Text style={styles.credLabel}>LOGIN MOBILE</Text>
+                    <Text style={styles.credValue}>+91 {vendor.mobile}</Text>
+                    {canEdit && (
+                      <TouchableOpacity
+                        onPress={() => {
+                          setLoginMobileDraft(vendor.mobile);
+                          setEditingLoginMobile(prev => !prev);
+                        }}
+                      >
+                        <Text style={styles.inlineLink}>Change Mobile</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  <View style={styles.credDivider} />
+
+                  <View style={styles.credCol}>
+                    <Text style={styles.credLabel}>4-DIGIT LOGIN OTP</Text>
+                    <Text style={styles.credOtpValue}>
+                      {vendor.last_otp || '4829'}
+                    </Text>
+                    {canEdit && (
+                      <TouchableOpacity onPress={handleRotateOtp}>
+                        <Text style={styles.inlineLink}>Rotate OTP</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </View>
+
+                {editingLoginMobile && canEdit && (
+                  <View style={styles.inlineActionBox}>
+                    <Text style={styles.label}>
+                      NEW 10-DIGIT LOGIN MOBILE (REVOKES ACTIVE SESSION)
+                    </Text>
+                    <TextInput
+                      style={styles.input}
+                      value={loginMobileDraft}
+                      onChangeText={t =>
+                        setLoginMobileDraft(t.replace(/\D/g, ''))
+                      }
+                      keyboardType="phone-pad"
+                      maxLength={10}
+                      placeholder="10-digit mobile number"
+                      placeholderTextColor={Colors.textMuted}
+                    />
+                    <View style={styles.pillDualRow}>
+                      <TouchableOpacity
+                        style={styles.secondaryPillBtn}
+                        onPress={() => setEditingLoginMobile(false)}
+                      >
+                        <Text style={styles.secondaryPillText}>Cancel</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.primaryPillBtn}
+                        onPress={handleSaveLoginMobile}
+                      >
+                        <Text style={styles.primaryPillText}>
+                          Update Mobile
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+
+                {/* Session Status Row */}
+                <View style={styles.sessionMetaRow}>
+                  <Ionicons
+                    name={hasActiveSession ? 'phone-portrait' : 'shield-outline'}
+                    size={16}
+                    color={
+                      hasActiveSession ? Colors.emeraldDark : Colors.textMuted
+                    }
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.sessionMetaTitle}>
+                      {hasActiveSession
+                        ? 'Vendor App Session Active'
+                        : 'No Active Vendor App Session'}
+                    </Text>
+                    <Text style={styles.sessionMetaSub}>
+                      {vendor.last_login_at
+                        ? `Last login: ${new Date(vendor.last_login_at).toLocaleString()}`
+                        : 'Vendor has not logged in yet'}
+                      {vendor.login_updated_by
+                        ? ` • Updated by ${vendor.login_updated_by}`
+                        : ''}
+                    </Text>
+                  </View>
+                </View>
+
+                {canEdit && (
+                  <>
+                    <View style={[styles.pillDualRow, { marginTop: 12 }]}>
+                      <TouchableOpacity
+                        style={styles.secondaryPillBtn}
+                        onPress={handleCopyCredentials}
+                      >
+                        <View style={styles.btnInnerRow}>
+                          <Ionicons
+                            name="copy-outline"
+                            size={15}
+                            color={Colors.textPrimary}
+                          />
+                          <Text style={styles.secondaryPillText}>
+                            Copy Login
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+
+                      {vendor.active ? (
+                        <TouchableOpacity
+                          style={[
+                            styles.primaryPillBtn,
+                            { backgroundColor: Colors.roseDark },
+                          ]}
+                          onPress={() => setShowSuspendBox(prev => !prev)}
+                          disabled={actionLoading !== null}
+                        >
+                          <Ionicons
+                            name="lock-closed"
+                            size={15}
+                            color={Colors.white}
+                          />
+                          <Text style={styles.primaryPillText}>
+                            Suspend Login
+                          </Text>
+                        </TouchableOpacity>
+                      ) : (
+                        <TouchableOpacity
+                          style={[
+                            styles.primaryPillBtn,
+                            { backgroundColor: Colors.emeraldDark },
+                          ]}
+                          onPress={handleEnableLogin}
+                          disabled={actionLoading !== null}
+                        >
+                          {actionLoading === 'login' ? (
+                            <LoadingDots color={Colors.white} size={5} />
+                          ) : (
+                            <>
+                              <Ionicons
+                                name="lock-open"
+                                size={15}
+                                color={Colors.white}
+                              />
+                              <Text style={styles.primaryPillText}>
+                                Enable Login
+                              </Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+                      )}
+                    </View>
+
+                    {vendor.active && (
+                      <TouchableOpacity
+                        style={styles.forceLogoutBtn}
+                        onPress={handleRevokeSession}
+                        disabled={actionLoading !== null}
+                      >
+                        <Ionicons
+                          name="log-out-outline"
+                          size={15}
+                          color={Colors.brandBlue}
+                        />
+                        <Text style={styles.forceLogoutText}>
+                          Force Logout / Revoke Active Session
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+
+                    {showSuspendBox && vendor.active && (
+                      <View style={styles.inlineActionBox}>
+                        <Text style={[styles.label, { color: Colors.roseDark }]}>
+                          SELECT OR ENTER SUSPENSION REASON
+                        </Text>
+                        <View style={styles.chipsRow}>
+                          {SUSPEND_REASONS.map(r => (
+                            <TouchableOpacity
+                              key={r}
+                              style={[
+                                styles.pillChip,
+                                suspendReason === r && styles.pillChipActive,
+                              ]}
+                              onPress={() => setSuspendReason(r)}
+                            >
+                              <Text
+                                style={[
+                                  styles.pillChipText,
+                                  suspendReason === r &&
+                                    styles.pillChipTextActive,
+                                ]}
+                              >
+                                {r}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                        <TextInput
+                          style={styles.input}
+                          value={suspendReason}
+                          onChangeText={setSuspendReason}
+                          placeholder="Custom suspension reason..."
+                          placeholderTextColor={Colors.textMuted}
+                        />
+                        <View style={styles.pillDualRow}>
+                          <TouchableOpacity
+                            style={styles.secondaryPillBtn}
+                            onPress={() => setShowSuspendBox(false)}
+                          >
+                            <Text style={styles.secondaryPillText}>Cancel</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[
+                              styles.primaryPillBtn,
+                              { backgroundColor: Colors.roseDark },
+                            ]}
+                            onPress={handleConfirmSuspendLogin}
+                            disabled={actionLoading !== null}
+                          >
+                            <Text style={styles.primaryPillText}>
+                              Confirm Lock
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    )}
+                  </>
+                )}
+              </View>
+
+              {/* Related Orders & Wallet Quick Cards */}
+              <View style={styles.cleanCard}>
+                <View style={styles.cardTopSplit}>
+                  <Text style={styles.accentIdTitle}>
+                    Assigned Orders ({partnerOrders.length})
+                  </Text>
+                  <TouchableOpacity onPress={() => router.push('/orders/create')}>
+                    <Text style={styles.inlineLink}>+ New Order</Text>
+                  </TouchableOpacity>
+                </View>
+                {partnerOrders.length === 0 ? (
+                  <Text style={styles.emptyMutedText}>
+                    No orders assigned to this vendor yet.
+                  </Text>
+                ) : (
+                  partnerOrders.slice(0, 3).map(o => (
+                    <TouchableOpacity
+                      key={o.booking_id}
+                      style={styles.relatedRow}
+                      onPress={() => router.push(`/orders/${o.booking_id}`)}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.relatedTitle}>
+                          {o.booking_id} • {o.package_name}
+                        </Text>
+                        <Text style={styles.relatedSub}>{o.trip_datetime}</Text>
+                      </View>
+                      <Text style={styles.relatedVal}>₹{o.vendor_payout}</Text>
+                    </TouchableOpacity>
+                  ))
+                )}
+              </View>
+
+              <View style={styles.cleanCard}>
+                <View style={styles.cardTopSplit}>
+                  <Text style={styles.accentIdTitle}>
+                    Wallet Ledger ({partnerTxns.length}) • Bal: ₹
+                    {vendor.wallet_balance}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => router.push('/wallet/create-transaction')}
+                  >
+                    <Text style={styles.inlineLink}>+ Post Txn</Text>
+                  </TouchableOpacity>
+                </View>
+                {partnerTxns.length === 0 ? (
+                  <Text style={styles.emptyMutedText}>
+                    No wallet transactions recorded yet.
+                  </Text>
+                ) : (
+                  partnerTxns.slice(0, 3).map(t => (
+                    <View key={t.txn_id} style={styles.relatedRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.relatedTitle}>
+                          {t.reason_code} ({t.txn_id})
+                        </Text>
+                        <Text style={styles.relatedSub}>{t.created_at}</Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.relatedVal,
+                          {
+                            color:
+                              t.type === 'Debited'
+                                ? Colors.roseDark
+                                : Colors.emeraldDark,
+                          },
+                        ]}
+                      >
+                        {t.type === 'Debited' ? '-' : '+'}₹{Math.abs(t.amount)}
+                      </Text>
+                    </View>
+                  ))
+                )}
               </View>
             </View>
-          ) : (
-            <View>
-              <Text style={styles.decisionExplainer}>
-                Review the submitted business details, documents, and service
-                capabilities below. Then choose an admin decision:
-              </Text>
+          )}
 
-              <View style={styles.decisionBtnRow}>
+          {/* =============================================================== */}
+          {/* TAB 2: INTER-CITY & INTRA-CITY COVERAGE                         */}
+          {/* =============================================================== */}
+          {activeTab === 'coverage' && (
+            <View style={styles.sectionStack}>
+              <CoverageSelector
+                value={coverageDraft}
+                onChange={setCoverageDraft}
+                disabled={!canEdit}
+              />
+
+              {canEdit && (
                 <TouchableOpacity
-                  style={[styles.approveBtn, actionLoading === 'approve' && { opacity: 0.75 }]}
-                  onPress={handleApprovePartner}
-                  disabled={actionLoading !== null}
-                  activeOpacity={0.88}
+                  style={[
+                    styles.primaryPillBtn,
+                    { flex: 0, marginTop: 4 },
+                    savingCoverage && { opacity: 0.7 },
+                  ]}
+                  onPress={handleSaveCoverage}
+                  disabled={savingCoverage}
                 >
-                  {actionLoading === 'approve' ? (
-                    <LoadingDots color="#FFFFFF" size={6} />
+                  {savingCoverage ? (
+                    <LoadingDots color={Colors.white} size={5} />
                   ) : (
                     <>
-                      <Ionicons name="checkmark-done" size={18} color="#FFFFFF" />
-                      <Text style={styles.approveBtnText}>
-                        Approve & Activate Partner
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={17}
+                        color={Colors.white}
+                      />
+                      <Text style={styles.primaryPillText}>
+                        Save Pickup & Delivery Coverage
                       </Text>
                     </>
                   )}
                 </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.correctionBtn}
-                  onPress={() => {
-                    setShowCorrectionInput(!showCorrectionInput);
-                    setShowRejectInput(false);
-                  }}
-                  activeOpacity={0.88}
-                >
-                  <Ionicons name="create-outline" size={16} color="#C2410C" />
-                  <Text style={styles.correctionBtnText}>
-                    Request Corrections
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.rejectBtn}
-                  onPress={() => {
-                    setShowRejectInput(!showRejectInput);
-                    setShowCorrectionInput(false);
-                  }}
-                  activeOpacity={0.88}
-                >
-                  <Ionicons name="close-circle-outline" size={16} color={Colors.roseDark} />
-                  <Text style={styles.rejectBtnText}>Reject</Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Request Corrections Form */}
-              {showCorrectionInput && (
-                <View style={styles.actionFormBox}>
-                  <Text style={styles.actionFormLabel}>
-                    CORRECTION REMARKS (SHOWN TO PARTNER):
-                  </Text>
-                  <TextInput
-                    style={[styles.input, { minHeight: 60 }]}
-                    value={correctionNote}
-                    onChangeText={setCorrectionNote}
-                    placeholder="Specify which document or information requires re-submission..."
-                    placeholderTextColor={Colors.textMuted}
-                    multiline
-                  />
-                  <TouchableOpacity
-                    style={[styles.sendCorrectionBtn, actionLoading === 'correct' && { opacity: 0.75 }]}
-                    onPress={handleRequestCorrections}
-                    disabled={actionLoading !== null}
-                  >
-                    {actionLoading === 'correct' ? (
-                      <LoadingDots color="#FFFFFF" size={6} />
-                    ) : (
-                      <>
-                        <Ionicons name="paper-plane" size={16} color="#FFFFFF" />
-                        <Text style={styles.sendCorrectionBtnText}>
-                          Send Correction Request
-                        </Text>
-                      </>
-                    )}
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {/* Reject Application Form */}
-              {showRejectInput && (
-                <View style={[styles.actionFormBox, { borderColor: '#FECACA' }]}>
-                  <Text style={[styles.actionFormLabel, { color: Colors.roseDark }]}>
-                    REASON FOR REJECTION:
-                  </Text>
-                  <TextInput
-                    style={[styles.input, { minHeight: 60 }]}
-                    value={rejectReason}
-                    onChangeText={setRejectReason}
-                    placeholder="Enter official reason for rejecting onboarding..."
-                    placeholderTextColor={Colors.textMuted}
-                    multiline
-                  />
-                  <TouchableOpacity
-                    style={[styles.sendRejectBtn, actionLoading === 'reject' && { opacity: 0.75 }]}
-                    onPress={handleRejectPartner}
-                    disabled={actionLoading !== null}
-                  >
-                    {actionLoading === 'reject' ? (
-                      <LoadingDots color="#FFFFFF" size={6} />
-                    ) : (
-                      <>
-                        <Ionicons name="close" size={16} color="#FFFFFF" />
-                        <Text style={styles.sendRejectBtnText}>
-                          Confirm Rejection
-                        </Text>
-                      </>
-                    )}
-                  </TouchableOpacity>
-                </View>
               )}
             </View>
           )}
 
-          {vendor.correction_remarks && (
-            <View style={styles.remarksBox}>
-              <Text style={styles.remarksTitle}>Active Correction Request:</Text>
-              <Text style={styles.remarksText}>{vendor.correction_remarks}</Text>
-            </View>
-          )}
-
-          {vendor.admin_notes && (
-            <View style={[styles.remarksBox, { backgroundColor: '#F8FAFC' }]}>
-              <Text style={[styles.remarksTitle, { color: Colors.navyDeep }]}>
-                Admin Review Notes:
-              </Text>
-              <Text style={styles.remarksText}>{vendor.admin_notes}</Text>
-            </View>
-          )}
-        </View>
-
-        {/* STAGE 5: PARTNER ACTIVATION & LOGIN CREDENTIALS */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderBetween}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <MaterialCommunityIcons
-                name="cellphone-key"
-                size={20}
-                color={Colors.brandBlue}
-              />
-              <Text style={styles.cardTitle}>
-                Stage 4: Partner Activation & Login
-              </Text>
-            </View>
-
-            <TouchableOpacity
-              style={[
-                styles.toggleLockBtn,
-                vendor.active ? styles.toggleLockActive : styles.toggleLockInactive,
-              ]}
-              onPress={() => togglePartnerActiveStatus(vendor.vendor_id)}
-            >
-              <Ionicons
-                name={vendor.active ? 'lock-open' : 'lock-closed'}
-                size={14}
-                color={vendor.active ? Colors.emeraldDark : Colors.roseDark}
-              />
-              <Text
-                style={[
-                  styles.toggleLockText,
-                  {
-                    color: vendor.active
-                      ? Colors.emeraldDark
-                      : Colors.roseDark,
-                  },
-                ]}
-              >
-                {vendor.active ? 'Active' : 'Locked'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.activationRow}>
-            <View style={styles.activationCol}>
-              <Text style={styles.activationKey}>REGISTERED LOGIN MOBILE</Text>
-              <Text style={styles.activationVal}>+91 {vendor.mobile}</Text>
-            </View>
-            <View style={styles.activationCol}>
-              <Text style={styles.activationKey}>4-DIGIT LOGIN OTP</Text>
-              <Text style={styles.activationValHighlight}>
-                {vendor.last_otp || '4829'}
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={styles.otpRotateBtn}
-              onPress={handleRotateOtp}
-            >
-              <Ionicons name="refresh" size={14} color="#FFFFFF" />
-              <Text style={styles.otpRotateText}>New OTP</Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.orderEligibilityBanner}>
-            <Ionicons name="checkmark-circle" size={16} color={Colors.brandBlue} />
-            <Text style={styles.eligibilityText}>
-              {vendor.active
-                ? `Authorized to accept orders in: ${(vendor.operating_locations || ['Coimbatore']).join(', ')}`
-                : 'Partner login locked. Cannot accept or view orders.'}
-            </Text>
-          </View>
-        </View>
-
-        {/* PARTNER AGREEMENT & DOCUMENT VERIFICATION (Outside Progress Form) */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderBetween}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-              <MaterialCommunityIcons
-                name="file-check-outline"
-                size={20}
-                color={Colors.brandBlue}
-              />
-              <Text style={styles.cardTitle}>
-                Partner Agreement & Document Verification
-              </Text>
-            </View>
-            <TouchableOpacity
-              onPress={() => setShowDriveFolderConfig(prev => !prev)}
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 4,
-                backgroundColor: Colors.brandBlueLight,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-                borderRadius: 999,
-              }}
-            >
-              <Ionicons name="folder-open-outline" size={14} color={Colors.brandBlue} />
-              <Text
-                style={{
-                  fontSize: 11,
-                  fontWeight: '700',
-                  color: Colors.brandBlue,
-                }}
-              >
-                Drive Folder
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          <Text style={styles.docCheckSub}>
-            Select a Partner Agreement PDF file to upload directly to your Google
-            Drive folder:
-          </Text>
-
-          {/* Upload Partner Agreement Box */}
-          <View
-            style={{
-              backgroundColor: Colors.surfaceMuted,
-              borderRadius: 12,
-              padding: 12,
-              marginBottom: 14,
-              borderWidth: 1,
-              borderColor: Colors.border,
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 11,
-                fontWeight: '700',
-                color: Colors.textSecondary,
-                marginBottom: 8,
-                letterSpacing: 0.4,
-              }}
-            >
-              PARTNER AGREEMENT (PDF → GOOGLE DRIVE)
-            </Text>
-
-            {showDriveFolderConfig && (
-              <View style={{ marginBottom: 10 }}>
-                <Text
-                  style={{
-                    fontSize: 10,
-                    fontWeight: '700',
-                    color: Colors.textSecondary,
-                    marginBottom: 4,
-                  }}
-                >
-                  GOOGLE DRIVE FOLDER ID OR LINK (OPTIONAL)
-                </Text>
-                <TextInput
-                  style={{
-                    backgroundColor: Colors.surface,
-                    borderWidth: 1,
-                    borderColor: Colors.border,
-                    borderRadius: 10,
-                    paddingHorizontal: 12,
-                    paddingVertical: 8,
-                    fontSize: 12,
-                    color: Colors.textPrimary,
-                  }}
-                  value={driveFolderInput}
-                  onChangeText={setDriveFolderInput}
-                  placeholder="Default: 'PackerSolutions Partner Agreements' folder"
-                  placeholderTextColor={Colors.textMuted}
-                  autoCapitalize="none"
-                />
-              </View>
-            )}
-
-            {/* PDF File Picker Trigger / Selected File Preview */}
-            <TouchableOpacity
-              onPress={handlePickAgreementPdf}
-              disabled={isUploadingAgreement}
-              activeOpacity={0.8}
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                backgroundColor: Colors.surface,
-                borderWidth: 1.5,
-                borderStyle: 'dashed',
-                borderColor: pickedPdf ? Colors.emerald : Colors.brandBlueSoft,
-                borderRadius: 10,
-                paddingHorizontal: 12,
-                paddingVertical: 10,
-                marginBottom: 10,
-              }}
-            >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-                <MaterialCommunityIcons
-                  name={pickedPdf ? 'file-pdf-box' : 'file-upload-outline'}
-                  size={24}
-                  color={pickedPdf ? Colors.roseDark : Colors.brandBlue}
-                />
-                <View style={{ flex: 1 }}>
-                  <Text
-                    style={{
-                      fontSize: 13,
-                      fontWeight: '700',
-                      color: Colors.textPrimary,
-                    }}
-                    numberOfLines={1}
-                  >
-                    {pickedPdf ? pickedPdf.name : 'Tap to Choose PDF Agreement File'}
+          {/* =============================================================== */}
+          {/* TAB 3: VENDOR PDF AGREEMENT                                     */}
+          {/* =============================================================== */}
+          {activeTab === 'agreement' && (
+            <View style={styles.sectionStack}>
+              <View style={styles.cleanCard}>
+                <View style={styles.cardTopSplit}>
+                  <Text style={styles.accentIdTitle}>
+                    Vendor PDF Agreement
                   </Text>
-                  <Text
-                    style={{
-                      fontSize: 11,
-                      color: Colors.textSecondary,
-                      marginTop: 1,
-                    }}
+                  <View
+                    style={[
+                      styles.statusChip,
+                      { backgroundColor: agreementBadge.bg },
+                    ]}
                   >
-                    {pickedPdf
-                      ? `PDF Ready${
-                          pickedPdf.size
-                            ? ` • ${formatFileSize(pickedPdf.size)}`
-                            : ''
-                        } • Tap to change`
-                      : 'Supports .pdf documents • Uploads to Google Drive folder'}
-                  </Text>
+                    <Text
+                      style={[
+                        styles.statusChipText,
+                        { color: agreementBadge.text },
+                      ]}
+                    >
+                      {agreementStatus}
+                    </Text>
+                  </View>
                 </View>
-              </View>
-              {pickedPdf ? (
+
+                {/* Request PDF from Vendor Helper */}
                 <TouchableOpacity
-                  onPress={() => setPickedPdf(null)}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={styles.requestMsgPill}
+                  onPress={handleCopyAgreementRequest}
+                  activeOpacity={0.85}
                 >
                   <Ionicons
-                    name="close-circle"
-                    size={20}
-                    color={Colors.textMuted}
+                    name="chatbubble-ellipses-outline"
+                    size={16}
+                    color={Colors.brandBlue}
                   />
-                </TouchableOpacity>
-              ) : (
-                <View
-                  style={{
-                    backgroundColor: Colors.brandBlueLight,
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    borderRadius: 8,
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 11,
-                      fontWeight: '700',
-                      color: Colors.brandBlue,
-                    }}
-                  >
-                    Browse PDF
+                  <Text style={styles.requestMsgText}>
+                    Copy Agreement Request Message for Vendor (WhatsApp/SMS)
                   </Text>
-                </View>
-              )}
-            </TouchableOpacity>
+                </TouchableOpacity>
 
-            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-              <TextInput
-                style={{
-                  flex: 1,
-                  backgroundColor: Colors.surface,
-                  borderWidth: 1,
-                  borderColor: Colors.border,
-                  borderRadius: 10,
-                  paddingHorizontal: 12,
-                  paddingVertical: 9,
-                  fontSize: 13,
-                  color: Colors.textPrimary,
-                }}
-                value={agreementRef}
-                onChangeText={setAgreementRef}
-                placeholder="Agreement Ref No (e.g. AGR-2026-001)"
-                placeholderTextColor={Colors.textMuted}
-              />
-              <TouchableOpacity
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 6,
-                  backgroundColor: Colors.brandBlue,
-                  paddingHorizontal: 14,
-                  paddingVertical: 10,
-                  borderRadius: 10,
-                  opacity: isUploadingAgreement ? 0.7 : 1,
-                }}
-                onPress={handleUploadPartnerAgreement}
-                disabled={isUploadingAgreement}
-              >
-                {isUploadingAgreement ? (
-                  <LoadingDots color="#FFFFFF" size={5} />
-                ) : (
+                {canEdit && (
                   <>
-                    <Ionicons
-                      name="cloud-upload-outline"
-                      size={16}
-                      color="#FFFFFF"
-                    />
-                    <Text
-                      style={{
-                        color: '#FFFFFF',
-                        fontSize: 12,
-                        fontWeight: '700',
-                      }}
+                    <View style={styles.dashedDivider} />
+
+                    <View style={styles.cardTopSplit}>
+                      <Text style={styles.label}>
+                        UPLOAD / REPLACE AGREEMENT PDF (≤ 10 MB)
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => setShowDriveFolderConfig(prev => !prev)}
+                      >
+                        <Text style={styles.inlineLink}>
+                          {showDriveFolderConfig
+                            ? 'Hide Drive Folder'
+                            : 'Drive Folder'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {showDriveFolderConfig && (
+                      <TextInput
+                        style={styles.input}
+                        value={driveFolderInput}
+                        onChangeText={setDriveFolderInput}
+                        placeholder="Optional Google Drive Folder ID or URL"
+                        placeholderTextColor={Colors.textMuted}
+                        autoCapitalize="none"
+                      />
+                    )}
+
+                    <TouchableOpacity
+                      onPress={handlePickAgreementPdf}
+                      disabled={isUploadingAgreement}
+                      activeOpacity={0.85}
+                      style={[
+                        styles.pdfDropZone,
+                        pickedPdf && styles.pdfDropZoneSelected,
+                      ]}
                     >
-                      {pickedPdf ? 'Upload to Drive' : 'Pick & Upload'}
-                    </Text>
+                      <View
+                        style={[
+                          styles.pdfIconCircle,
+                          {
+                            backgroundColor: pickedPdf
+                              ? Colors.roseLight
+                              : Colors.brandBlueLight,
+                          },
+                        ]}
+                      >
+                        <MaterialCommunityIcons
+                          name={
+                            pickedPdf ? 'file-pdf-box' : 'file-upload-outline'
+                          }
+                          size={24}
+                          color={pickedPdf ? Colors.roseDark : Colors.brandBlue}
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.pdfTitle} numberOfLines={1}>
+                          {pickedPdf
+                            ? pickedPdf.name
+                            : 'Tap to Choose Signed PDF Agreement'}
+                        </Text>
+                        <Text style={styles.pdfSub}>
+                          {pickedPdf
+                            ? `Ready${
+                                pickedPdf.size
+                                  ? ` • ${formatFileSize(pickedPdf.size)}`
+                                  : ''
+                              }`
+                            : 'Uploads to Google Drive & links in Google Sheets'}
+                        </Text>
+                      </View>
+                      {pickedPdf && (
+                        <TouchableOpacity onPress={() => setPickedPdf(null)}>
+                          <Ionicons
+                            name="close-circle"
+                            size={20}
+                            color={Colors.textMuted}
+                          />
+                        </TouchableOpacity>
+                      )}
+                    </TouchableOpacity>
+
+                    <TextInput
+                      style={[styles.input, { marginTop: 10 }]}
+                      value={agreementRef}
+                      onChangeText={setAgreementRef}
+                      placeholder="Agreement Ref No (e.g. AGR-2026-001)"
+                      placeholderTextColor={Colors.textMuted}
+                    />
+
+                    <TouchableOpacity
+                      style={[
+                        styles.primaryPillBtn,
+                        { flex: 0 },
+                        isUploadingAgreement && { opacity: 0.7 },
+                      ]}
+                      onPress={handleUploadPartnerAgreement}
+                      disabled={isUploadingAgreement}
+                    >
+                      {isUploadingAgreement ? (
+                        <LoadingDots color={Colors.white} size={5} />
+                      ) : (
+                        <>
+                          <Ionicons
+                            name="cloud-upload-outline"
+                            size={17}
+                            color={Colors.white}
+                          />
+                          <Text style={styles.primaryPillText}>
+                            {pickedPdf
+                              ? 'Upload PDF to Google Drive'
+                              : 'Browse & Upload Agreement PDF'}
+                          </Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
                   </>
                 )}
-              </TouchableOpacity>
-            </View>
-          </View>
+              </View>
 
-          {(!vendor.documents || vendor.documents.length === 0) ? (
-            <Text style={styles.noDocsText}>
-              No Partner Agreement uploaded yet.
-            </Text>
-          ) : (
-            vendor.documents.map(doc => {
-              const isVerified = doc.status === 'Verified';
-              const isCorrection = doc.status === 'Correction Needed';
-              const docFileUrl = doc.driveUrl || doc.fileUrl || vendor.agreement_url;
-              return (
-                <View key={doc.id} style={styles.docVerifyCard}>
-                  <View style={styles.docVerifyTop}>
-                    <View style={{ flex: 1 }}>
-                      <View
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 6,
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <Text style={styles.docVerifyTitle}>{doc.title}</Text>
-                        {docFileUrl && (
-                          <View
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: 3,
-                              backgroundColor: '#EFF6FF',
-                              borderWidth: 1,
-                              borderColor: '#BFDBFE',
-                              paddingHorizontal: 7,
-                              paddingVertical: 2,
-                              borderRadius: 999,
-                            }}
-                          >
-                            <Ionicons
-                              name="cloud-done"
-                              size={11}
-                              color={Colors.brandBlue}
-                            />
-                            <Text
-                              style={{
-                                fontSize: 10,
-                                fontWeight: '700',
-                                color: Colors.brandBlue,
-                              }}
-                            >
-                              Google Drive
+              {/* Uploaded Agreements & KYC Documents List */}
+              <View style={styles.cleanCard}>
+                <Text style={styles.accentIdTitle}>
+                  Uploaded Agreements & Documents (
+                  {(vendor.documents || []).length})
+                </Text>
+
+                {!vendor.documents || vendor.documents.length === 0 ? (
+                  <Text style={styles.emptyMutedText}>
+                    No agreement PDF or KYC documents uploaded yet.
+                  </Text>
+                ) : (
+                  vendor.documents.map(doc => {
+                    const isVerified = doc.status === 'Verified';
+                    const isCorrection = doc.status === 'Correction Needed';
+                    const docFileUrl =
+                      doc.driveUrl || doc.fileUrl || vendor.agreement_url;
+
+                    return (
+                      <View key={doc.id} style={styles.docItemCard}>
+                        <View style={styles.cardTopSplit}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.docItemTitle}>{doc.title}</Text>
+                            <Text style={styles.docItemMeta}>
+                              Ref: {doc.docNumber} • {doc.fileName}
+                              {doc.fileSize
+                                ? ` (${formatFileSize(doc.fileSize)})`
+                                : ''}
                             </Text>
                           </View>
+                          <View
+                            style={[
+                              styles.statusChip,
+                              {
+                                backgroundColor: isVerified
+                                  ? Colors.emeraldLight
+                                  : isCorrection
+                                    ? Colors.roseLight
+                                    : Colors.amberLight,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.statusChipText,
+                                {
+                                  color: isVerified
+                                    ? Colors.emeraldDark
+                                    : isCorrection
+                                      ? Colors.roseDark
+                                      : Colors.amberDark,
+                                },
+                              ]}
+                            >
+                              {doc.status}
+                            </Text>
+                          </View>
+                        </View>
+
+                        {doc.remarks ? (
+                          <Text style={styles.docRemarkText}>
+                            Remark: {doc.remarks}
+                          </Text>
+                        ) : null}
+
+                        {(docFileUrl || doc.driveFolderUrl) && (
+                          <View style={styles.docLinkRow}>
+                            {docFileUrl && (
+                              <TouchableOpacity
+                                style={styles.docLinkPill}
+                                onPress={() => Linking.openURL(docFileUrl)}
+                              >
+                                <Ionicons
+                                  name="open-outline"
+                                  size={14}
+                                  color={Colors.brandBlue}
+                                />
+                                <Text style={styles.docLinkPillText}>
+                                  Open PDF in Drive
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                            {doc.driveFolderUrl && (
+                              <TouchableOpacity
+                                style={styles.docLinkPillMuted}
+                                onPress={() =>
+                                  Linking.openURL(doc.driveFolderUrl!)
+                                }
+                              >
+                                <Ionicons
+                                  name="folder-open-outline"
+                                  size={14}
+                                  color={Colors.navyDeep}
+                                />
+                                <Text style={styles.docLinkPillMutedText}>
+                                  Drive Folder
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                        )}
+
+                        {canEdit && (
+                          <>
+                            <View style={[styles.pillDualRow, { marginTop: 10 }]}>
+                              <TouchableOpacity
+                                style={[styles.secondaryPillBtn, { height: 40 }]}
+                                onPress={() =>
+                                  setDocCorrectionTargetId(
+                                    docCorrectionTargetId === doc.id
+                                      ? null
+                                      : doc.id
+                                  )
+                                }
+                              >
+                                <Text style={styles.secondaryPillText}>
+                                  Needs Correction
+                                </Text>
+                              </TouchableOpacity>
+
+                              <TouchableOpacity
+                                style={[
+                                  styles.primaryPillBtn,
+                                  {
+                                    height: 40,
+                                    backgroundColor: Colors.emeraldDark,
+                                  },
+                                ]}
+                                onPress={() =>
+                                  handleDocStatusChange(doc.id, 'Verified')
+                                }
+                              >
+                                <Ionicons
+                                  name="checkmark-circle"
+                                  size={15}
+                                  color={Colors.white}
+                                />
+                                <Text style={styles.primaryPillText}>
+                                  Mark Verified
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+
+                            {docCorrectionTargetId === doc.id && (
+                              <View style={styles.inlineActionBox}>
+                                <TextInput
+                                  style={styles.input}
+                                  value={docRemarkDraft}
+                                  onChangeText={setDocRemarkDraft}
+                                  placeholder="Enter correction note for vendor..."
+                                  placeholderTextColor={Colors.textMuted}
+                                />
+                                <TouchableOpacity
+                                  style={[
+                                    styles.primaryPillBtn,
+                                    {
+                                      height: 40,
+                                      flex: 0,
+                                      backgroundColor: Colors.brandOrange,
+                                    },
+                                  ]}
+                                  onPress={() =>
+                                    handleDocStatusChange(
+                                      doc.id,
+                                      'Correction Needed',
+                                      docRemarkDraft.trim()
+                                    )
+                                  }
+                                >
+                                  <Text style={styles.primaryPillText}>
+                                    Save Correction Note
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
+                            )}
+                          </>
                         )}
                       </View>
-                      <Text style={styles.docVerifyMeta}>
-                        Reg/ID: {doc.docNumber} • File: {doc.fileName}
-                        {doc.fileSize ? ` (${formatFileSize(doc.fileSize)})` : ''}
+                    );
+                  })
+                )}
+              </View>
+            </View>
+          )}
+
+          {/* =============================================================== */}
+          {/* TAB 4: EDITABLE BASIC PROFILE & FLEET                           */}
+          {/* =============================================================== */}
+          {activeTab === 'profile' && (
+            <View style={styles.sectionStack}>
+              <View style={styles.cleanCard}>
+                <Text style={styles.accentIdTitle}>
+                  Business & Contact Details
+                </Text>
+
+                <Text style={styles.label}>COMPANY / TRADE NAME</Text>
+                <TextInput
+                  style={styles.input}
+                  value={tradeName}
+                  onChangeText={setTradeName}
+                  editable={canEdit}
+                />
+
+                <Text style={styles.label}>OWNER / CONTACT NAME</Text>
+                <TextInput
+                  style={styles.input}
+                  value={ownerName}
+                  onChangeText={setOwnerName}
+                  editable={canEdit}
+                />
+
+                <Text style={styles.label}>LEGAL ENTITY NAME</Text>
+                <TextInput
+                  style={styles.input}
+                  value={legalName}
+                  onChangeText={setLegalName}
+                  editable={canEdit}
+                />
+
+                <Text style={styles.label}>BUSINESS TYPE</Text>
+                <View style={styles.chipsRow}>
+                  {BUSINESS_TYPES.map(bt => (
+                    <TouchableOpacity
+                      key={bt}
+                      disabled={!canEdit}
+                      style={[
+                        styles.pillChip,
+                        businessType === bt && styles.pillChipActive,
+                      ]}
+                      onPress={() => setBusinessType(bt)}
+                    >
+                      <Text
+                        style={[
+                          styles.pillChipText,
+                          businessType === bt && styles.pillChipTextActive,
+                        ]}
+                      >
+                        {bt}
                       </Text>
-                      {docFileUrl && (
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <View style={styles.twoColRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.label}>EMAIL</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={email}
+                      onChangeText={setEmail}
+                      editable={canEdit}
+                      autoCapitalize="none"
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.label}>ALT. PHONE</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={alternateMobile}
+                      onChangeText={t =>
+                        setAlternateMobile(t.replace(/\D/g, ''))
+                      }
+                      editable={canEdit}
+                      keyboardType="phone-pad"
+                      maxLength={10}
+                    />
+                  </View>
+                </View>
+
+                <Text style={styles.label}>GSTIN</Text>
+                <TextInput
+                  style={styles.input}
+                  value={gstNumber}
+                  onChangeText={t => setGstNumber(t.toUpperCase())}
+                  editable={canEdit}
+                  autoCapitalize="characters"
+                  maxLength={15}
+                />
+
+                <Text style={styles.label}>REGISTERED BUSINESS ADDRESS</Text>
+                <TextInput
+                  style={[styles.input, { minHeight: 64, textAlignVertical: 'top' }]}
+                  value={registeredAddress}
+                  onChangeText={setRegisteredAddress}
+                  editable={canEdit}
+                  multiline
+                />
+
+                <View style={styles.twoColRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.label}>BASE CITY</Text>
+                    <TouchableOpacity
+                      style={[
+                        styles.input,
+                        styles.citySelectTrigger,
+                        !canEdit && { opacity: 0.7 },
+                      ]}
+                      disabled={!canEdit}
+                      onPress={() => setCityPickerVisible(true)}
+                      activeOpacity={0.8}
+                    >
+                      <Text
+                        style={
+                          baseCity
+                            ? styles.citySelectValue
+                            : styles.citySelectPlaceholder
+                        }
+                        numberOfLines={1}
+                      >
+                        {baseCity || 'Select City'}
+                      </Text>
+                      <Ionicons
+                        name="chevron-down"
+                        size={16}
+                        color={Colors.textSecondary}
+                      />
+                    </TouchableOpacity>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.label}>PINCODE</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={pincode}
+                      onChangeText={t => setPincode(t.replace(/\D/g, ''))}
+                      editable={canEdit}
+                      keyboardType="number-pad"
+                      maxLength={6}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.stateLabelRow}>
+                  <Text style={[styles.label, { marginBottom: 0 }]}>STATE</Text>
+                  {stateName ? (
+                    <View style={styles.autoBadge}>
+                      <Text style={styles.autoBadgeText}>AUTO</Text>
+                    </View>
+                  ) : null}
+                </View>
+                <TextInput
+                  style={[styles.input, styles.autoStateInput]}
+                  value={stateName}
+                  editable={false}
+                  placeholder="Auto-fills when Base City is selected"
+                  placeholderTextColor={Colors.textMuted}
+                />
+
+                <Text style={styles.label}>PARTNER TIER</Text>
+                <View style={styles.chipsRow}>
+                  {['Bronze Vendor', 'Silver Vendor', 'Gold Vendor'].map(t => (
+                    <TouchableOpacity
+                      key={t}
+                      disabled={!canEdit}
+                      style={[
+                        styles.pillChip,
+                        tier === t && styles.pillChipActive,
+                      ]}
+                      onPress={() => setTier(t)}
+                    >
+                      <Text
+                        style={[
+                          styles.pillChipText,
+                          tier === t && styles.pillChipTextActive,
+                        ]}
+                      >
+                        {t}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <View style={styles.twoColRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.label}>DEPOSIT TARGET (₹)</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={depositReq}
+                      onChangeText={setDepositReq}
+                      editable={canEdit}
+                      keyboardType="numeric"
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.label}>DEPOSIT PAID (₹)</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={depositPaid}
+                      onChangeText={setDepositPaid}
+                      editable={canEdit}
+                      keyboardType="numeric"
+                    />
+                  </View>
+                </View>
+              </View>
+
+              <View style={styles.cleanCard}>
+                <Text style={styles.accentIdTitle}>Fleet & Crew Capacity</Text>
+
+                <Text style={styles.label}>FLEET VEHICLES</Text>
+                <View style={styles.chipsRow}>
+                  {availableVehicleNames.map(vName => {
+                    const active = selectedVehicles.includes(vName);
+                    return (
+                      <TouchableOpacity
+                        key={vName}
+                        disabled={!canEdit}
+                        style={[
+                          styles.pillChip,
+                          active && styles.pillChipActive,
+                        ]}
+                        onPress={() =>
+                          setSelectedVehicles(prev => {
+                            if (prev.includes(vName)) {
+                              return prev.length > 1
+                                ? prev.filter(x => x !== vName)
+                                : prev;
+                            }
+                            return [...prev, vName];
+                          })
+                        }
+                      >
                         <Text
-                          style={{
-                            fontSize: 11,
-                            color: Colors.brandBlue,
-                            marginTop: 2,
-                          }}
-                          numberOfLines={1}
+                          style={[
+                            styles.pillChipText,
+                            active && styles.pillChipTextActive,
+                          ]}
                         >
-                          URL: {docFileUrl}
+                          {vName}
                         </Text>
-                      )}
-                      {doc.remarks && (
-                        <Text style={styles.docRemarks}>
-                          Remark: {doc.remarks}
-                        </Text>
-                      )}
-                    </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
 
-                    <View
-                      style={[
-                        styles.docStatusBadge,
-                        isVerified && styles.docStatusVerified,
-                        isCorrection && styles.docStatusCorrection,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.docStatusText,
-                          isVerified && styles.docStatusTextVerified,
-                          isCorrection && styles.docStatusTextCorrection,
-                        ]}
-                      >
-                        {doc.status}
-                      </Text>
-                    </View>
+                <View style={styles.crewStepperRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.crewStepperTitle}>
+                      Packers Crew Size
+                    </Text>
+                    <Text style={styles.crewStepperSub}>
+                      {crewCapacity} staff personnel
+                    </Text>
                   </View>
-
-                  {(docFileUrl || doc.driveFolderUrl) && (
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        flexWrap: 'wrap',
-                        gap: 8,
-                        marginTop: 8,
-                      }}
-                    >
-                      {docFileUrl && (
-                        <TouchableOpacity
-                          onPress={() => Linking.openURL(docFileUrl)}
-                          style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 5,
-                            backgroundColor: Colors.brandBlueLight,
-                            paddingHorizontal: 10,
-                            paddingVertical: 6,
-                            borderRadius: 8,
-                          }}
-                        >
-                          <Ionicons
-                            name="open-outline"
-                            size={14}
-                            color={Colors.brandBlue}
-                          />
-                          <Text
-                            style={{
-                              fontSize: 11,
-                              fontWeight: '700',
-                              color: Colors.brandBlue,
-                            }}
-                          >
-                            View PDF in Google Drive
-                          </Text>
-                        </TouchableOpacity>
-                      )}
-                      {doc.driveFolderUrl && (
-                        <TouchableOpacity
-                          onPress={() => Linking.openURL(doc.driveFolderUrl!)}
-                          style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 5,
-                            backgroundColor: Colors.surfaceMuted,
-                            borderWidth: 1,
-                            borderColor: Colors.border,
-                            paddingHorizontal: 10,
-                            paddingVertical: 6,
-                            borderRadius: 8,
-                          }}
-                        >
-                          <Ionicons
-                            name="folder-open-outline"
-                            size={14}
-                            color={Colors.navyDeep}
-                          />
-                          <Text
-                            style={{
-                              fontSize: 11,
-                              fontWeight: '700',
-                              color: Colors.navyDeep,
-                            }}
-                          >
-                            Open Drive Folder
-                          </Text>
-                        </TouchableOpacity>
-                      )}
-                    </View>
-                  )}
-
-                  <View style={styles.docActionRow}>
+                  <View style={styles.qtyStepper}>
                     <TouchableOpacity
-                      style={[
-                        styles.verifyDocBtn,
-                        isVerified && styles.verifyDocBtnActive,
-                      ]}
+                      disabled={!canEdit}
+                      style={styles.qtyBtn}
                       onPress={() =>
-                        handleDocStatusChange(doc.id, 'Verified')
+                        setCrewCapacity(prev => Math.max(1, prev - 1))
                       }
                     >
                       <Ionicons
-                        name="checkmark-circle"
+                        name="remove"
                         size={15}
-                        color={isVerified ? '#FFFFFF' : Colors.emeraldDark}
+                        color={Colors.navyDeep}
                       />
-                      <Text
-                        style={[
-                          styles.verifyDocBtnText,
-                          isVerified && { color: '#FFFFFF' },
-                        ]}
-                      >
-                        Mark Verified
-                      </Text>
                     </TouchableOpacity>
-
+                    <Text style={styles.qtyText}>{crewCapacity}</Text>
                     <TouchableOpacity
-                      style={[
-                        styles.correctionDocBtn,
-                        isCorrection && styles.correctionDocBtnActive,
-                      ]}
-                      onPress={() =>
-                        handleDocStatusChange(
-                          doc.id,
-                          'Correction Needed',
-                          'Document requires clearer copy or updated renewal.'
-                        )
-                      }
+                      disabled={!canEdit}
+                      style={styles.qtyBtn}
+                      onPress={() => setCrewCapacity(prev => prev + 1)}
                     >
-                      <Ionicons
-                        name="alert-circle-outline"
-                        size={15}
-                        color={isCorrection ? '#FFFFFF' : '#C2410C'}
-                      />
-                      <Text
-                        style={[
-                          styles.correctionDocBtnText,
-                          isCorrection && { color: '#FFFFFF' },
-                        ]}
-                      >
-                        Correction Needed
-                      </Text>
+                      <Ionicons name="add" size={15} color={Colors.navyDeep} />
                     </TouchableOpacity>
                   </View>
                 </View>
-              );
-            })
-          )}
-        </View>
 
-        {/* STAGE 1: BUSINESS DETAILS REVIEW & EDIT */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <MaterialCommunityIcons
-              name="domain"
-              size={20}
-              color={Colors.navyDeep}
-            />
-            <Text style={styles.cardTitle}>
-              Stage 1: Business Details & KYC
-            </Text>
-          </View>
-
-          <Text style={styles.fieldLabel}>PARTNER / COMPANY TRADE NAME</Text>
-          <TextInput
-            style={styles.input}
-            value={tradeName}
-            onChangeText={setTradeName}
-          />
-
-          <Text style={styles.fieldLabel}>OWNER / MANAGING DIRECTOR NAME</Text>
-          <TextInput
-            style={styles.input}
-            value={ownerName}
-            onChangeText={setOwnerName}
-          />
-
-          <Text style={styles.fieldLabel}>LEGAL ENTITY NAME (PAN / GST)</Text>
-          <TextInput
-            style={styles.input}
-            value={legalName}
-            onChangeText={setLegalName}
-          />
-
-          <Text style={styles.fieldLabel}>LOGIN MOBILE NUMBER</Text>
-          <TextInput
-            style={styles.input}
-            value={mobile}
-            onChangeText={t => setMobile(t.replace(/\D/g, ''))}
-            keyboardType="phone-pad"
-            maxLength={10}
-          />
-
-          <Text style={styles.fieldLabel}>REGISTERED BUSINESS ADDRESS</Text>
-          <TextInput
-            style={[styles.input, { minHeight: 54 }]}
-            value={vendor.registered_address || 'Coimbatore, Tamil Nadu'}
-            editable={false}
-            multiline
-          />
-
-          <Text style={styles.fieldLabel}>OPERATING LOCATIONS</Text>
-          <View style={styles.chipsRow}>
-            {(vendor.operating_locations || ['Coimbatore']).map(loc => (
-              <View key={loc} style={styles.locBadge}>
-                <Ionicons name="location" size={13} color={Colors.brandBlue} />
-                <Text style={styles.locBadgeText}>{loc}</Text>
-              </View>
-            ))}
-          </View>
-
-          <Text style={[styles.fieldLabel, { marginTop: 10 }]}>
-            ASSIGNED PARTNER TIER
-          </Text>
-          <View style={styles.chipsRow}>
-            {['Bronze Vendor', 'Silver Vendor', 'Gold Vendor'].map(t => (
-              <TouchableOpacity
-                key={t}
-                style={[styles.tierChip, tier === t && styles.tierChipActive]}
-                onPress={() => setTier(t)}
-              >
-                <Text
-                  style={[
-                    styles.tierChipText,
-                    tier === t && styles.tierChipTextActive,
-                  ]}
-                >
-                  {t}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          <View style={styles.twoColRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.fieldLabel}>DEPOSIT TARGET (₹)</Text>
-              <TextInput
-                style={styles.input}
-                value={depositReq}
-                onChangeText={setDepositReq}
-                keyboardType="numeric"
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.fieldLabel}>DEPOSIT PAID (₹)</Text>
-              <TextInput
-                style={styles.input}
-                value={depositPaid}
-                onChangeText={setDepositPaid}
-                keyboardType="numeric"
-              />
-            </View>
-          </View>
-
-          <TouchableOpacity
-            style={styles.saveProfileBtn}
-            onPress={handleSaveProfile}
-          >
-            <Ionicons name="save-outline" size={18} color="#FFFFFF" />
-            <Text style={styles.saveProfileText}>
-              Save Business Details Changes
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* SERVICE CAPABILITY & FLEET CARD */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <MaterialCommunityIcons
-              name="truck-outline"
-              size={20}
-              color={Colors.brandBlue}
-            />
-            <Text style={styles.cardTitle}>
-              Fleet Capacity & Service Readiness
-            </Text>
-          </View>
-
-          <View style={styles.capabilityRow}>
-            <Text style={styles.capLabel}>Vehicles in Fleet:</Text>
-            <Text style={styles.capVal}>
-              {(vendor.vehicle_types || ['Tata Ace / 1 Ton']).join(', ')}
-            </Text>
-          </View>
-
-          <View style={styles.capabilityRow}>
-            <Text style={styles.capLabel}>Crew Capacity:</Text>
-            <Text style={styles.capVal}>
-              {vendor.crew_capacity || 4} Trained Packers & Movers
-            </Text>
-          </View>
-
-          <View style={styles.capabilityRow}>
-            <Text style={styles.capLabel}>Service Categories:</Text>
-            <Text style={styles.capVal}>
-              {(vendor.service_types || ['Home Relocation']).join(', ')}
-            </Text>
-          </View>
-        </View>
-
-        {/* RELATED ORDERS */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderBetween}>
-            <Text style={styles.cardTitle}>
-              Related Orders ({partnerOrders.length})
-            </Text>
-            <TouchableOpacity
-              onPress={() => router.push('/orders/create')}
-              style={styles.smallLinkBtn}
-            >
-              <Text style={styles.smallLinkText}>+ Assign Order</Text>
-            </TouchableOpacity>
-          </View>
-
-          {partnerOrders.length === 0 ? (
-            <Text style={styles.noDocsText}>
-              No orders assigned to this partner yet.
-            </Text>
-          ) : (
-            partnerOrders.slice(0, 4).map(o => (
-              <TouchableOpacity
-                key={o.booking_id}
-                style={styles.relatedItemRow}
-                onPress={() => router.push(`/orders/${o.booking_id}`)}
-              >
-                <View>
-                  <Text style={styles.relatedItemTitle}>
-                    {o.booking_id} • {o.package_name}
-                  </Text>
-                  <Text style={styles.relatedItemSub}>{o.trip_datetime}</Text>
+                <Text style={styles.label}>ELIGIBLE SERVICES</Text>
+                <View style={styles.chipsRow}>
+                  {SERVICE_OPTIONS.map(s => {
+                    const active = selectedServices.includes(s);
+                    return (
+                      <TouchableOpacity
+                        key={s}
+                        disabled={!canEdit}
+                        style={[
+                          styles.pillChip,
+                          active && styles.pillChipActive,
+                        ]}
+                        onPress={() =>
+                          setSelectedServices(prev => {
+                            if (prev.includes(s)) {
+                              return prev.length > 1
+                                ? prev.filter(x => x !== s)
+                                : prev;
+                            }
+                            return [...prev, s];
+                          })
+                        }
+                      >
+                        <Text
+                          style={[
+                            styles.pillChipText,
+                            active && styles.pillChipTextActive,
+                          ]}
+                        >
+                          {s}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
-                <Text style={styles.relatedItemVal}>₹{o.vendor_payout}</Text>
-              </TouchableOpacity>
-            ))
-          )}
-        </View>
 
-        {/* RELATED WALLET TRANSACTIONS */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderBetween}>
-            <Text style={styles.cardTitle}>
-              Related Ledger ({partnerTxns.length})
-            </Text>
-            <TouchableOpacity
-              onPress={() => router.push('/wallet/create-transaction')}
-              style={styles.smallLinkBtn}
-            >
-              <Text style={styles.smallLinkText}>+ Post Txn</Text>
-            </TouchableOpacity>
-          </View>
-
-          {partnerTxns.length === 0 ? (
-            <Text style={styles.noDocsText}>
-              No wallet transactions recorded yet.
-            </Text>
-          ) : (
-            partnerTxns.slice(0, 4).map(t => (
-              <View key={t.txn_id} style={styles.relatedItemRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.relatedItemTitle}>
-                    {t.reason_code} ({t.txn_id})
-                  </Text>
-                  <Text style={styles.relatedItemSub}>{t.created_at}</Text>
-                </View>
-                <Text
-                  style={[
-                    styles.relatedItemVal,
-                    {
-                      color:
-                        t.type === 'Debited'
-                          ? Colors.roseDark
-                          : Colors.emeraldDark,
-                    },
-                  ]}
-                >
-                  {t.type === 'Debited' ? '-' : '+'}₹{Math.abs(t.amount)}
-                </Text>
+                {canEdit && (
+                  <TouchableOpacity
+                    style={[
+                      styles.primaryPillBtn,
+                      { flex: 0, marginTop: 8 },
+                      savingProfile && { opacity: 0.7 },
+                    ]}
+                    onPress={handleSaveProfile}
+                    disabled={savingProfile}
+                  >
+                    {savingProfile ? (
+                      <LoadingDots color={Colors.white} size={5} />
+                    ) : (
+                      <>
+                        <Ionicons
+                          name="save-outline"
+                          size={17}
+                          color={Colors.white}
+                        />
+                        <Text style={styles.primaryPillText}>
+                          Save Business & Fleet Profile
+                        </Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+                )}
               </View>
-            ))
+            </View>
           )}
-        </View>
-      </ScrollView>
+        </ScrollView>
+      </View>
+
+      <CityPickerModal
+        visible={cityPickerVisible}
+        selectedCity={baseCity}
+        title="Select Partner Base City"
+        onSelect={item => {
+          setBaseCity(item.city);
+          setStateName(item.state);
+        }}
+        onClose={() => setCityPickerVisible(false)}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -1467,17 +2188,163 @@ export default function PartnerDetailScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: Colors.offWhite,
+    backgroundColor: Colors.navyDeep,
+  },
+  topHero: {
+    backgroundColor: Colors.navyDeep,
+    paddingHorizontal: 18,
+    paddingBottom: 38,
+  },
+  topNavRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  headerBackBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerCenterTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: Colors.white,
+  },
+  headerStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingLeft: 10,
+    paddingRight: 4,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  headerStatusPillText: {
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  headerStatusCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: Colors.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroIdentityBlock: {
+    alignItems: 'center',
+  },
+  heroCompanyName: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: Colors.white,
+  },
+  heroMetaLine: {
+    fontSize: 12,
+    color: 'rgba(255,255,255,0.75)',
+    marginTop: 2,
+    fontWeight: '500',
+  },
+  sheetOuter: {
+    flex: 1,
+    backgroundColor: Colors.surface,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    marginTop: -12,
+    paddingTop: 28,
+  },
+  floatingRingWrap: {
+    position: 'absolute',
+    top: -30,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    zIndex: 10,
+  },
+  floatingRingOuter: {
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    backgroundColor: Colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.card,
+  },
+  floatingRingInner: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: Colors.navyDeep,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  floatingRingValue: {
+    fontSize: 13,
+    fontWeight: '900',
+    color: Colors.white,
+    lineHeight: 15,
+  },
+  floatingRingLabel: {
+    fontSize: 8,
+    fontWeight: '700',
+    color: Colors.amberGold,
+    textTransform: 'uppercase',
+  },
+  sheetHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: Colors.border,
+    alignSelf: 'center',
+    marginTop: 8,
+    marginBottom: 12,
+  },
+  tabBar: {
+    flexDirection: 'row',
+    paddingHorizontal: 16,
+    gap: 6,
+    marginBottom: 10,
+  },
+  tabPill: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: Colors.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  tabPillActive: {
+    backgroundColor: Colors.navyDeep,
+    borderColor: Colors.navyDeep,
+  },
+  tabPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.textSecondary,
+  },
+  tabPillTextActive: {
+    color: Colors.white,
   },
   scrollContent: {
-    padding: 16,
-    paddingBottom: 48,
+    paddingHorizontal: 16,
+    paddingTop: 6,
+    paddingBottom: 38,
+  },
+  sectionStack: {
+    gap: 14,
   },
   toastBanner: {
-    backgroundColor: '#ECFDF5',
+    backgroundColor: Colors.emeraldLight,
     borderWidth: 1,
-    borderColor: '#A7F3D0',
-    borderRadius: 10,
+    borderColor: Colors.emerald,
+    borderRadius: 12,
     padding: 12,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1486,594 +2353,533 @@ const styles = StyleSheet.create({
   },
   toastText: {
     color: Colors.emeraldDark,
-    fontSize: 13,
-    fontWeight: '700',
-    flex: 1,
-  },
-  heroBanner: {
-    backgroundColor: Colors.navyDeep,
-    borderRadius: 14,
-    padding: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    marginBottom: 14,
-    ...Shadows.card,
-  },
-  heroTitle: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: '#FFFFFF',
-    marginBottom: 2,
-  },
-  heroSub: {
     fontSize: 12,
-    color: 'rgba(255,255,255,0.78)',
-    marginBottom: 8,
-  },
-  badgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  statusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  statusBadgeText: {
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    marginBottom: 14,
-    ...Shadows.subtle,
-  },
-  cardSectionLabel: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: Colors.textMuted,
-    letterSpacing: 0.5,
-    marginBottom: 10,
-  },
-  cardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 12,
-  },
-  cardHeaderBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  cardTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: Colors.navyDeep,
-  },
-  lifecycleRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  lifecycleItem: {
-    alignItems: 'center',
+    fontWeight: '700',
     flex: 1,
   },
-  lifecycleCircle: {
-    width: 24,
-    height: 24,
+  readOnlyBanner: {
+    backgroundColor: Colors.amberLight,
+    borderWidth: 1,
+    borderColor: Colors.amberBorder,
     borderRadius: 12,
-    backgroundColor: Colors.offWhite,
-    borderWidth: 1.5,
-    borderColor: Colors.border,
-    justifyContent: 'center',
+    padding: 10,
+    flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 4,
+    gap: 8,
+    marginBottom: 12,
   },
-  lifecycleCircleDone: {
-    backgroundColor: Colors.emerald,
-    borderColor: Colors.emerald,
-  },
-  lifecycleCircleCurrent: {
-    backgroundColor: '#EFF6FF',
-    borderColor: Colors.brandBlue,
-    transform: [{ scale: 1.08 }],
-  },
-  lifecycleNum: {
+  readOnlyText: {
+    flex: 1,
     fontSize: 11,
-    fontWeight: '700',
-    color: Colors.textMuted,
-  },
-  lifecycleNumCurrent: {
-    color: Colors.brandBlue,
-    fontWeight: '800',
-  },
-  lifecycleText: {
-    fontSize: 9,
-    color: Colors.textMuted,
-    textAlign: 'center',
+    color: Colors.bronzeBadgeText,
     fontWeight: '600',
   },
-  lifecycleTextDone: {
-    color: Colors.navyDeep,
-    fontWeight: '700',
+  cleanCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: 16,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    ...Shadows.subtle,
   },
-  lifecycleTextCurrent: {
-    color: Colors.brandBlue,
-    fontWeight: '800',
-  },
-  approvedNotice: {
+  cardTopSplit: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 10,
+  },
+  accentIdTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: Colors.brandOrange,
+  },
+  statusChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  statusChipText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  dualColGrid: {
+    flexDirection: 'row',
     gap: 12,
-    backgroundColor: '#ECFDF5',
-    borderRadius: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
+  },
+  dualColItem: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  miniCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dualColLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: Colors.textMuted,
+  },
+  dualColVal: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+    marginTop: 2,
+    lineHeight: 16,
+  },
+  dashedDivider: {
+    borderBottomWidth: 1,
+    borderStyle: 'dashed',
+    borderBottomColor: Colors.border,
+    marginVertical: 12,
+  },
+  approvedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: Colors.emeraldLight,
+    borderRadius: 12,
+    padding: 10,
   },
   approvedTitle: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '800',
     color: Colors.emeraldDark,
   },
   approvedSub: {
-    fontSize: 12,
-    color: '#065F46',
-    marginTop: 2,
-    lineHeight: 16,
+    fontSize: 11,
+    color: Colors.emeraldDark,
+    marginTop: 1,
   },
-  decisionExplainer: {
-    fontSize: 12,
-    color: Colors.textMuted,
-    lineHeight: 16,
-    marginBottom: 12,
-  },
-  decisionBtnRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  approveBtn: {
-    backgroundColor: Colors.emeraldDark,
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+  pillDualRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    flex: 1,
-    minWidth: 160,
-    justifyContent: 'center',
+    gap: 10,
   },
-  approveBtnText: {
-    color: '#FFFFFF',
+  secondaryPillBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: 999,
+    backgroundColor: Colors.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 12,
+  },
+  secondaryPillText: {
     fontSize: 13,
     fontWeight: '800',
+    color: Colors.textPrimary,
   },
-  correctionBtn: {
-    backgroundColor: '#FFF7ED',
-    borderWidth: 1,
-    borderColor: '#FED7AA',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+  primaryPillBtn: {
+    flex: 1.25,
+    height: 46,
+    borderRadius: 999,
+    backgroundColor: Colors.brandBlue,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+  },
+  primaryPillText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: Colors.white,
+  },
+  btnInnerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
   },
-  correctionBtnText: {
-    color: '#C2410C',
+  subtleRejectLink: {
+    alignSelf: 'center',
+    marginTop: 10,
+    paddingVertical: 4,
+  },
+  subtleRejectText: {
     fontSize: 12,
     fontWeight: '700',
-  },
-  rejectBtn: {
-    backgroundColor: '#FEF2F2',
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  rejectBtnText: {
     color: Colors.roseDark,
-    fontSize: 12,
-    fontWeight: '700',
   },
-  actionFormBox: {
-    backgroundColor: Colors.offWhite,
-    borderRadius: 8,
-    padding: 12,
+  inlineActionBox: {
     marginTop: 12,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: Colors.background,
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  actionFormLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: Colors.navyDeep,
-    marginBottom: 6,
-  },
-  sendCorrectionBtn: {
-    backgroundColor: '#C2410C',
-    borderRadius: 8,
-    paddingVertical: 9,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 6,
-  },
-  sendCorrectionBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  sendRejectBtn: {
-    backgroundColor: Colors.roseDark,
-    borderRadius: 8,
-    paddingVertical: 9,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 6,
-  },
-  sendRejectBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  remarksBox: {
-    backgroundColor: '#FFF7ED',
-    borderRadius: 8,
-    padding: 10,
-    marginTop: 10,
-    borderLeftWidth: 3,
-    borderLeftColor: '#C2410C',
-  },
-  remarksTitle: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#C2410C',
-    marginBottom: 2,
-  },
-  remarksText: {
-    fontSize: 12,
-    color: Colors.navyDeep,
-  },
-  toggleLockBtn: {
+  suspendReasonBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  toggleLockActive: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
-  },
-  toggleLockInactive: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
-  },
-  toggleLockText: {
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  activationRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: Colors.offWhite,
+    gap: 8,
+    backgroundColor: Colors.roseLight,
     borderRadius: 10,
-    padding: 12,
+    padding: 10,
     marginBottom: 10,
   },
-  activationCol: {
+  suspendReasonText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.roseDark,
+  },
+  credentialsBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  credCol: {
     flex: 1,
   },
-  activationKey: {
-    fontSize: 10,
+  credDivider: {
+    width: 1,
+    height: 44,
+    backgroundColor: Colors.border,
+    marginHorizontal: 12,
+  },
+  credLabel: {
+    fontSize: 9,
     fontWeight: '800',
     color: Colors.textMuted,
-    marginBottom: 2,
+    letterSpacing: 0.4,
   },
-  activationVal: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: Colors.navyDeep,
+  credValue: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+    marginTop: 2,
   },
-  activationValHighlight: {
+  credOtpValue: {
     fontSize: 16,
     fontWeight: '900',
     color: Colors.brandBlue,
     letterSpacing: 2,
+    marginTop: 1,
   },
-  otpRotateBtn: {
-    backgroundColor: Colors.navyDeep,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  otpRotateText: {
-    color: '#FFFFFF',
+  inlineLink: {
     fontSize: 11,
-    fontWeight: '700',
-  },
-  orderEligibilityBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#EFF6FF',
-    borderRadius: 8,
-    padding: 10,
-  },
-  eligibilityText: {
-    fontSize: 11,
+    fontWeight: '800',
     color: Colors.brandBlue,
-    fontWeight: '600',
+    marginTop: 4,
+  },
+  sessionMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: Colors.background,
+    borderRadius: 12,
+    padding: 10,
+    marginTop: 10,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  sessionMetaTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+  },
+  sessionMetaSub: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    marginTop: 1,
+  },
+  forceLogoutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 10,
+    paddingVertical: 10,
+    borderRadius: 999,
+    backgroundColor: Colors.brandBlueLight,
+  },
+  forceLogoutText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: Colors.brandBlue,
+  },
+  requestMsgPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.brandBlueLight,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: Colors.brandBlueSoft,
+  },
+  requestMsgText: {
     flex: 1,
-  },
-  docCheckSub: {
     fontSize: 12,
-    color: Colors.textMuted,
-    marginBottom: 10,
+    fontWeight: '700',
+    color: Colors.brandBlueDark,
   },
-  noDocsText: {
-    fontSize: 12,
-    color: Colors.textMuted,
-    fontStyle: 'italic',
-    paddingVertical: 8,
+  pdfDropZone: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: Colors.brandBlue,
+    borderRadius: 14,
+    padding: 12,
   },
-  docVerifyCard: {
-    backgroundColor: Colors.offWhite,
-    borderRadius: 10,
+  pdfDropZoneSelected: {
+    borderColor: Colors.emerald,
+    backgroundColor: Colors.surface,
+  },
+  pdfIconCircle: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pdfTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+  },
+  pdfSub: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    marginTop: 2,
+  },
+  docItemCard: {
+    backgroundColor: Colors.background,
+    borderRadius: 14,
     padding: 12,
     borderWidth: 1,
     borderColor: Colors.border,
     marginBottom: 10,
   },
-  docVerifyTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: 8,
-    marginBottom: 10,
-  },
-  docVerifyTitle: {
+  docItemTitle: {
     fontSize: 13,
-    fontWeight: '700',
-    color: Colors.navyDeep,
+    fontWeight: '800',
+    color: Colors.textPrimary,
   },
-  docVerifyMeta: {
+  docItemMeta: {
     fontSize: 11,
-    color: Colors.textMuted,
+    color: Colors.textSecondary,
     marginTop: 2,
   },
-  docRemarks: {
+  docRemarkText: {
     fontSize: 11,
-    color: '#C2410C',
-    marginTop: 4,
-    fontStyle: 'italic',
+    color: Colors.roseDark,
+    fontWeight: '600',
+    marginTop: 6,
   },
-  docStatusBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    backgroundColor: '#FEF3C7',
-    borderWidth: 1,
-    borderColor: '#FDE68A',
-  },
-  docStatusVerified: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
-  },
-  docStatusCorrection: {
-    backgroundColor: '#FFF7ED',
-    borderColor: '#FED7AA',
-  },
-  docStatusText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#B45309',
-  },
-  docStatusTextVerified: {
-    color: Colors.emeraldDark,
-  },
-  docStatusTextCorrection: {
-    color: '#C2410C',
-  },
-  docActionRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  verifyDocBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    backgroundColor: '#ECFDF5',
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
-    borderRadius: 6,
-    paddingVertical: 7,
-  },
-  verifyDocBtnActive: {
-    backgroundColor: Colors.emeraldDark,
-    borderColor: Colors.emeraldDark,
-  },
-  verifyDocBtnText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: Colors.emeraldDark,
-  },
-  correctionDocBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    backgroundColor: '#FFF7ED',
-    borderWidth: 1,
-    borderColor: '#FED7AA',
-    borderRadius: 6,
-    paddingVertical: 7,
-  },
-  correctionDocBtnActive: {
-    backgroundColor: '#C2410C',
-    borderColor: '#C2410C',
-  },
-  correctionDocBtnText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#C2410C',
-  },
-  fieldLabel: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: Colors.navyDeep,
-    marginBottom: 4,
-    letterSpacing: 0.3,
-  },
-  input: {
-    backgroundColor: Colors.offWhite,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 13,
-    color: Colors.navyDeep,
-    marginBottom: 10,
-  },
-  chipsRow: {
+  docLinkRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
-    marginBottom: 10,
+    gap: 8,
+    marginTop: 8,
   },
-  locBadge: {
+  docLinkPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#EFF6FF',
-    borderRadius: 14,
+    gap: 5,
+    backgroundColor: Colors.brandBlueLight,
     paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderWidth: 1,
-    borderColor: '#BFDBFE',
+    paddingVertical: 6,
+    borderRadius: 999,
   },
-  locBadgeText: {
+  docLinkPillText: {
     fontSize: 11,
     fontWeight: '700',
     color: Colors.brandBlue,
   },
-  tierChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 8,
-    backgroundColor: Colors.offWhite,
+  docLinkPillMuted: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.surface,
     borderWidth: 1,
     borderColor: Colors.border,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
   },
-  tierChipActive: {
-    backgroundColor: Colors.brandBlue,
-    borderColor: Colors.brandBlue,
-  },
-  tierChipText: {
-    fontSize: 12,
-    fontWeight: '600',
+  docLinkPillMutedText: {
+    fontSize: 11,
+    fontWeight: '700',
     color: Colors.navyDeep,
   },
-  tierChipTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '700',
+  label: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: Colors.textSecondary,
+    marginBottom: 6,
+    letterSpacing: 0.4,
+  },
+  input: {
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.textPrimary,
+    marginBottom: 10,
   },
   twoColRow: {
     flexDirection: 'row',
     gap: 10,
   },
-  saveProfileBtn: {
-    backgroundColor: Colors.navyDeep,
-    borderRadius: 8,
-    paddingVertical: 11,
+  chipsRow: {
     flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 4,
+    flexWrap: 'wrap',
+    gap: 7,
+    marginBottom: 12,
   },
-  saveProfileText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  capabilityRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  pillChip: {
+    paddingHorizontal: 11,
     paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.border,
-    gap: 8,
+    borderRadius: 999,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
-  capLabel: {
-    fontSize: 12,
-    color: Colors.textMuted,
-    fontWeight: '600',
+  pillChipActive: {
+    backgroundColor: Colors.navyDeep,
+    borderColor: Colors.navyDeep,
   },
-  capVal: {
-    fontSize: 12,
-    color: Colors.navyDeep,
-    fontWeight: '700',
-    flex: 1,
-    textAlign: 'right',
-  },
-  smallLinkBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  smallLinkText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: Colors.brandBlue,
-  },
-  relatedItemRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.border,
-  },
-  relatedItemTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: Colors.navyDeep,
-  },
-  relatedItemSub: {
+  pillChipText: {
     fontSize: 11,
-    color: Colors.textMuted,
-    marginTop: 2,
+    fontWeight: '600',
+    color: Colors.textPrimary,
   },
-  relatedItemVal: {
+  pillChipTextActive: {
+    color: Colors.white,
+    fontWeight: '700',
+  },
+  crewStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    marginBottom: 12,
+  },
+  crewStepperTitle: {
     fontSize: 13,
     fontWeight: '800',
+    color: Colors.textPrimary,
+  },
+  crewStepperSub: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+  },
+  qtyStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.surface,
+    borderRadius: 999,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  qtyBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: Colors.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  qtyText: {
+    minWidth: 22,
+    textAlign: 'center',
+    fontSize: 14,
+    fontWeight: '800',
+    color: Colors.navyDeep,
+  },
+  relatedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 9,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+    gap: 8,
+  },
+  relatedTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.textPrimary,
+  },
+  relatedSub: {
+    fontSize: 11,
+    color: Colors.textMuted,
+    marginTop: 1,
+  },
+  relatedVal: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: Colors.navyDeep,
+  },
+  emptyMutedText: {
+    fontSize: 12,
+    color: Colors.textMuted,
+    paddingVertical: 6,
+  },
+  citySelectTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  citySelectValue: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: Colors.textPrimary,
+    flex: 1,
+  },
+  citySelectPlaceholder: {
+    fontSize: 14,
+    fontWeight: '500',
+    color: Colors.textMuted,
+    flex: 1,
+  },
+  stateLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 6,
+  },
+  autoBadge: {
+    backgroundColor: Colors.emeraldLight,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  autoBadgeText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: Colors.emeraldDark,
+    letterSpacing: 0.4,
+  },
+  autoStateInput: {
+    backgroundColor: Colors.background,
     color: Colors.navyDeep,
   },
 });

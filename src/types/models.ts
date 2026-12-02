@@ -5,7 +5,17 @@ export type OrderStatus =
   | 'Completed'
   | 'Cancelled';
 
-export type AdminRole = 'Super Admin' | 'Dispatch Manager' | 'Finance Admin';
+export type AdminRole =
+  | 'Super Admin'
+  | 'Admin'
+  | 'Dispatch Manager'
+  | 'Finance Admin';
+
+export interface SoftDeletable {
+  is_deleted?: boolean;
+  deleted_at?: string;
+  deleted_by?: string;
+}
 
 export type VendorTier = 'Bronze Vendor' | 'Silver Vendor' | 'Gold Vendor';
 
@@ -26,6 +36,22 @@ export type OnboardingStatus =
 export type PartnerDocumentCategory = 'identity' | 'business' | 'vehicle';
 
 export type DocumentVerificationStatus = 'Pending' | 'Verified' | 'Correction Needed';
+
+export type AgreementStatus =
+  | 'Not Uploaded'
+  | 'Pending Review'
+  | 'Verified'
+  | 'Correction Needed';
+
+export interface VendorServiceCoverage {
+  intra_city_enabled: boolean;
+  intra_city_cities: string[];
+  intra_city_radius_km?: number;
+  inter_city_enabled: boolean;
+  inter_city_pickup_cities: string[];
+  inter_city_delivery_cities: string[];
+  inter_city_pan_india_delivery?: boolean;
+}
 
 export interface PartnerDocument {
   id: string;
@@ -70,22 +96,37 @@ export interface VendorProfile {
   refresh_token?: string;
   token_expires_at?: string;
 
-  // Enhanced 5-Stage Onboarding Fields
+  // Enhanced Onboarding, Coverage, Agreement & Login Access Fields
   owner_name?: string;
+  email?: string;
+  alternate_mobile?: string;
+  gst_number?: string;
   business_type?: PartnerBusinessType;
   registered_address?: string;
+  base_city?: string;
+  state?: string;
+  pincode?: string;
   operating_locations?: string[];
+  service_coverage?: VendorServiceCoverage;
   vehicle_types?: string[];
   service_types?: string[];
   crew_capacity?: number;
   documents?: PartnerDocument[];
   agreement_url?: string;
+  agreement_ref?: string;
+  agreement_file_name?: string;
+  agreement_status?: AgreementStatus;
+  agreement_uploaded_at?: string;
   onboarding_status?: OnboardingStatus;
   admin_notes?: string;
   correction_remarks?: string;
   reviewed_by?: string;
   reviewed_at?: string;
   is_activated?: boolean;
+  login_disabled_reason?: string;
+  last_login_at?: string;
+  login_updated_by?: string;
+  login_updated_at?: string;
 }
 
 export interface AuthSession {
@@ -126,7 +167,7 @@ export type CustomerType =
   | 'Broker'
   | 'Relocation Partner';
 
-export interface CustomerMaster {
+export interface CustomerMaster extends SoftDeletable {
   customer_id: string;
   name: string;
   mobile: string;
@@ -143,7 +184,7 @@ export interface CustomerMaster {
   created_at: string;
 }
 
-export interface InventoryItem {
+export interface InventoryItem extends SoftDeletable {
   item_id: string;
   name: string;
   volume_cft: number;
@@ -151,11 +192,19 @@ export interface InventoryItem {
   updated_at: string;
 }
 
-export interface VehicleMaster {
+export interface VehicleMaster extends SoftDeletable {
   vehicle_id: string;
   name: string;
   capacity_cft: number;
   rate_per_km: number;
+  active: boolean;
+  updated_at: string;
+}
+
+export interface CityStateMaster extends SoftDeletable {
+  city_id: string;
+  city: string;
+  state: string;
   active: boolean;
   updated_at: string;
 }

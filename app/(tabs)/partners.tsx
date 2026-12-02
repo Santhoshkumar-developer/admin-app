@@ -6,6 +6,8 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
+  RefreshControl,
+  ActivityIndicator,
   Platform,
   StatusBar as RNStatusBar,
 } from 'react-native';
@@ -16,10 +18,28 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAdminStore } from '../../src/store/adminStore';
 import { Colors, Shadows } from '../../src/theme/colors';
 import { CompanyLogo } from '../../src/components/CompanyLogo';
-import { OnboardingStatus } from '../../src/types/models';
+import { AgreementStatus, OnboardingStatus } from '../../src/types/models';
+import {
+  deriveAgreementStatus,
+  getDefaultServiceCoverage,
+  summarizeCoverage,
+} from '../../src/utils/pdfUpload';
+
+type PartnerFilterId =
+  | 'ALL'
+  | 'Pending Verification'
+  | 'Approved'
+  | 'Correction Requested'
+  | 'Rejected'
+  | 'INTRA_CITY'
+  | 'INTER_CITY'
+  | 'LOGIN_ACTIVE'
+  | 'LOGIN_LOCKED'
+  | 'NO_AGREEMENT';
 
 /**
- * Tab 2 - Partner Onboarding, Verification, KYC Profiles & Login Access
+ * Tab 2 - Packers & Movers Partner Roster, Coverage, Agreements & Login Access
+ * Styled with the layered rounded-sheet + 2-column card UX while preserving existing Colors.
  */
 export default function PartnersManagementScreen() {
   const router = useRouter();
@@ -31,395 +51,458 @@ export default function PartnersManagementScreen() {
 
   const vendors = useAdminStore(state => state.vendors);
   const orders = useAdminStore(state => state.orders);
+  const isSyncing = useAdminStore(state => state.isSyncing);
+  const syncWithGoogleSheet = useAdminStore(state => state.syncWithGoogleSheet);
   const canManagePartners = useAdminStore(state => state.canManagePartners);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<PartnerFilterId>('ALL');
+
+  const handleRefresh = () => {
+    if (!isSyncing) {
+      syncWithGoogleSheet();
+    }
+  };
 
   // KPI Calculations
   const pendingCount = vendors.filter(
-    v => (v.onboarding_status || 'Pending Verification') === 'Pending Verification'
+    v =>
+      (v.onboarding_status || (v.active ? 'Approved' : 'Pending Verification')) ===
+      'Pending Verification'
   ).length;
-  const approvedCount = vendors.filter(
-    v => (v.onboarding_status || (v.active ? 'Approved' : 'Pending Verification')) === 'Approved'
-  ).length;
-  const correctionCount = vendors.filter(
-    v => v.onboarding_status === 'Correction Requested'
-  ).length;
-  const rejectedCount = vendors.filter(
-    v => v.onboarding_status === 'Rejected'
+  const loginActiveCount = vendors.filter(v => v.active).length;
+  const noAgreementCount = vendors.filter(
+    v => deriveAgreementStatus(v) === 'Not Uploaded'
   ).length;
 
   const filteredVendors = vendors.filter(v => {
     const vStatus: OnboardingStatus =
       v.onboarding_status || (v.active ? 'Approved' : 'Pending Verification');
+    const cov =
+      v.service_coverage || getDefaultServiceCoverage(v.operating_locations);
+    const agStatus = deriveAgreementStatus(v);
 
-    const matchesStatus =
-      statusFilter === 'ALL' ||
-      vStatus === statusFilter ||
-      (statusFilter === 'Active' && v.active);
+    let matchesFilter = true;
+    switch (statusFilter) {
+      case 'ALL':
+        matchesFilter = true;
+        break;
+      case 'INTRA_CITY':
+        matchesFilter = cov.intra_city_enabled && cov.intra_city_cities.length > 0;
+        break;
+      case 'INTER_CITY':
+        matchesFilter =
+          cov.inter_city_enabled && cov.inter_city_pickup_cities.length > 0;
+        break;
+      case 'LOGIN_ACTIVE':
+        matchesFilter = Boolean(v.active);
+        break;
+      case 'LOGIN_LOCKED':
+        matchesFilter = !v.active;
+        break;
+      case 'NO_AGREEMENT':
+        matchesFilter = agStatus === 'Not Uploaded';
+        break;
+      default:
+        matchesFilter = vStatus === statusFilter;
+        break;
+    }
 
     const q = searchQuery.trim().toLowerCase();
+    const allCoverageCities = [
+      ...(v.operating_locations || []),
+      ...cov.intra_city_cities,
+      ...cov.inter_city_pickup_cities,
+      ...cov.inter_city_delivery_cities,
+      ...(cov.inter_city_pan_india_delivery ? ['pan-india', 'pan india'] : []),
+    ];
+
     const matchesSearch =
       !q ||
       v.name.toLowerCase().includes(q) ||
       (v.trade_name && v.trade_name.toLowerCase().includes(q)) ||
       (v.legal_name && v.legal_name.toLowerCase().includes(q)) ||
       (v.owner_name && v.owner_name.toLowerCase().includes(q)) ||
+      (v.gst_number && v.gst_number.toLowerCase().includes(q)) ||
       v.mobile.includes(q) ||
       v.vendor_id.toLowerCase().includes(q) ||
-      (v.operating_locations &&
-        v.operating_locations.some(loc => loc.toLowerCase().includes(q)));
+      allCoverageCities.some(loc => loc.toLowerCase().includes(q));
 
-    return matchesStatus && matchesSearch;
+    return matchesFilter && matchesSearch;
   });
 
   const getStatusBadge = (status: OnboardingStatus) => {
     switch (status) {
       case 'Approved':
         return {
-          bg: '#ECFDF5',
+          bg: Colors.emeraldLight,
           text: Colors.emeraldDark,
-          border: '#A7F3D0',
-          label: 'Approved & Active',
+          label: 'Approved',
         };
       case 'Pending Verification':
         return {
-          bg: '#FFFBEB',
-          text: '#B45309',
-          border: '#FDE68A',
-          label: 'Pending Verification',
+          bg: Colors.amberLight,
+          text: Colors.amberDark,
+          label: 'Pending',
         };
       case 'Correction Requested':
         return {
-          bg: '#FFF7ED',
-          text: '#C2410C',
-          border: '#FED7AA',
-          label: 'Correction Requested',
+          bg: Colors.brandOrangeLight,
+          text: Colors.brandOrange,
+          label: 'Corrections',
         };
       case 'Rejected':
         return {
-          bg: '#FEF2F2',
+          bg: Colors.roseLight,
           text: Colors.roseDark,
-          border: '#FECACA',
           label: 'Rejected',
         };
       default:
         return {
-          bg: '#F1F5F9',
+          bg: Colors.surfaceMuted,
           text: Colors.navyDeep,
-          border: Colors.border,
           label: status,
         };
     }
   };
 
+  const getAgreementColor = (ag: AgreementStatus) => {
+    switch (ag) {
+      case 'Verified':
+        return Colors.emeraldDark;
+      case 'Pending Review':
+        return Colors.amberDark;
+      case 'Correction Needed':
+        return Colors.roseDark;
+      default:
+        return Colors.textMuted;
+    }
+  };
+
+  const filterChips: { id: PartnerFilterId; label: string }[] = [
+    { id: 'ALL', label: `All (${vendors.length})` },
+    { id: 'Pending Verification', label: `Pending (${pendingCount})` },
+    { id: 'INTRA_CITY', label: 'Intra-City' },
+    { id: 'INTER_CITY', label: 'Inter-City' },
+    { id: 'LOGIN_ACTIVE', label: `Login Active (${loginActiveCount})` },
+    { id: 'LOGIN_LOCKED', label: 'Login Locked' },
+    { id: 'NO_AGREEMENT', label: `No Agreement (${noAgreementCount})` },
+    { id: 'Approved', label: 'Approved' },
+    { id: 'Correction Requested', label: 'Corrections' },
+  ];
+
   return (
     <View style={styles.screen}>
       <StatusBar style="light" />
-      <View style={[styles.heroHeader, { paddingTop: topInset + 14 }]}>
-        <View style={styles.topHeaderRow}>
-          <View style={styles.brandRow}>
-            <CompanyLogo size={46} elevated />
-            <View>
-              <Text style={styles.greetingSub}>
-                5-STAGE ONBOARDING & VERIFICATION
-              </Text>
-              <Text style={styles.headerTitle}>Partner Onboarding</Text>
-            </View>
-          </View>
 
-          {canManagePartners() && (
+      {/* TOP NAVY HEADER (Reference UI Top Bar Layout with Existing Colors) */}
+      <View style={[styles.heroHeader, { paddingTop: topInset + 10 }]}>
+        <View style={styles.topHeaderRow}>
+          <CompanyLogo size={38} elevated />
+
+          <Text style={styles.headerCenterTitle}>Partners</Text>
+
+          {canManagePartners() ? (
             <TouchableOpacity
-              style={styles.onboardBtn}
+              style={styles.onboardPillBtn}
               onPress={() => router.push('/partners/onboard')}
               activeOpacity={0.85}
             >
-              <Ionicons name="person-add" size={15} color={Colors.navyDeep} />
-              <Text style={styles.onboardBtnText}>Onboard</Text>
+              <Text style={styles.onboardPillText}>Onboard</Text>
+              <View style={styles.onboardPillCircle}>
+                <Ionicons name="add" size={14} color={Colors.navyDeep} />
+              </View>
             </TouchableOpacity>
+          ) : (
+            <View style={{ width: 38 }} />
           )}
         </View>
 
-        {/* KPI Row */}
+        {/* Compact KPI Row */}
         <View style={styles.kpiRow}>
           <View style={styles.kpiItem}>
             <Text style={styles.kpiVal}>{vendors.length}</Text>
-            <Text style={styles.kpiLabel}>Total Fleet</Text>
+            <Text style={styles.kpiLabel}>Partners</Text>
           </View>
           <View style={styles.kpiDivider} />
           <View style={styles.kpiItem}>
-            <Text style={[styles.kpiVal, { color: '#FBBF24' }]}>
+            <Text style={[styles.kpiVal, { color: Colors.amberGold }]}>
               {pendingCount}
             </Text>
-            <Text style={styles.kpiLabel}>Pending Check</Text>
+            <Text style={styles.kpiLabel}>Pending</Text>
           </View>
           <View style={styles.kpiDivider} />
           <View style={styles.kpiItem}>
-            <Text style={[styles.kpiVal, { color: '#34D399' }]}>
-              {approvedCount}
+            <Text style={[styles.kpiVal, { color: Colors.emerald }]}>
+              {loginActiveCount}
             </Text>
-            <Text style={styles.kpiLabel}>Approved</Text>
+            <Text style={styles.kpiLabel}>App Active</Text>
           </View>
           <View style={styles.kpiDivider} />
           <View style={styles.kpiItem}>
-            <Text style={[styles.kpiVal, { color: '#F87171' }]}>
-              {correctionCount + rejectedCount}
+            <Text style={[styles.kpiVal, { color: Colors.rose }]}>
+              {noAgreementCount}
             </Text>
-            <Text style={styles.kpiLabel}>Action Req.</Text>
+            <Text style={styles.kpiLabel}>No PDF</Text>
           </View>
         </View>
 
-        {/* Search Input */}
+        {/* Search Bar */}
         <View style={styles.searchBar}>
-          <Ionicons name="search" size={18} color="#94A3B8" />
+          <Ionicons name="search" size={17} color={Colors.textMuted} />
           <TextInput
             style={styles.searchInput}
             value={searchQuery}
             onChangeText={setSearchQuery}
-            placeholder="Search company, owner, city, mobile, VND ID..."
-            placeholderTextColor="#94A3B8"
+            placeholder="Search vendor, mobile, city, pickup/delivery, GST..."
+            placeholderTextColor={Colors.textMuted}
           />
           {searchQuery.length > 0 && (
             <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={18} color="#94A3B8" />
+              <Ionicons name="close-circle" size={17} color={Colors.textMuted} />
             </TouchableOpacity>
           )}
         </View>
       </View>
 
-      {/* Filter Tabs by Onboarding Status */}
-      <View style={styles.filterStrip}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterScroll}
-        >
-          {[
-            { id: 'ALL', label: `All (${vendors.length})` },
-            { id: 'Pending Verification', label: `Pending Check (${pendingCount})` },
-            { id: 'Approved', label: `Approved (${approvedCount})` },
-            {
-              id: 'Correction Requested',
-              label: `Corrections (${correctionCount})`,
-            },
-            { id: 'Rejected', label: `Rejected (${rejectedCount})` },
-          ].map(tab => {
-            const active = statusFilter === tab.id;
-            return (
-              <TouchableOpacity
-                key={tab.id}
-                style={[styles.statusChip, active && styles.statusChipActive]}
-                onPress={() => setStatusFilter(tab.id)}
-              >
-                <Text
-                  style={[
-                    styles.statusChipText,
-                    active && styles.statusChipTextActive,
-                  ]}
-                >
-                  {tab.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-      </View>
+      {/* ROUNDED WHITE SHEET (Reference UI Available Orders Sheet Pattern) */}
+      <View style={styles.sheetContainer}>
+        <View style={styles.sheetHandle} />
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        {filteredVendors.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <Ionicons name="people-outline" size={40} color={Colors.textMuted} />
-            <Text style={styles.emptyTitle}>No partners match this filter</Text>
-            <Text style={styles.emptySub}>
-              Try clearing your search query or selecting "All" to view the full
-              partner roster.
+        <View style={styles.sheetTitleRow}>
+          <Text style={styles.sheetTitle}>
+            Registered Packers & Movers ({filteredVendors.length})
+          </Text>
+          <TouchableOpacity
+            style={styles.refreshPillBtn}
+            onPress={handleRefresh}
+            disabled={isSyncing}
+            activeOpacity={0.8}
+          >
+            {isSyncing ? (
+              <ActivityIndicator size="small" color={Colors.brandBlue} />
+            ) : (
+              <Ionicons name="refresh" size={14} color={Colors.brandBlue} />
+            )}
+            <Text style={styles.refreshPillText}>
+              {isSyncing ? 'Syncing...' : 'Refresh'}
             </Text>
-          </View>
-        ) : (
-          filteredVendors.map(v => {
-            const assignedOrdersCount = orders.filter(
-              o => o.vendor_id === v.vendor_id
-            ).length;
+          </TouchableOpacity>
+        </View>
 
-            const vStatus: OnboardingStatus =
-              v.onboarding_status || (v.active ? 'Approved' : 'Pending Verification');
-            const badge = getStatusBadge(vStatus);
+        {/* Horizontal Filter Pills */}
+        <View style={styles.filterStrip}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterScroll}
+          >
+            {filterChips.map(chip => {
+              const active = statusFilter === chip.id;
+              return (
+                <TouchableOpacity
+                  key={chip.id}
+                  style={[
+                    styles.filterPill,
+                    active && styles.filterPillActive,
+                  ]}
+                  onPress={() => setStatusFilter(chip.id)}
+                >
+                  <Text
+                    style={[
+                      styles.filterPillText,
+                      active && styles.filterPillTextActive,
+                    ]}
+                  >
+                    {chip.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
 
-            const verifiedDocsCount = (v.documents || []).filter(
-              d => d.status === 'Verified'
-            ).length;
-            const totalDocsCount = (v.documents || []).length;
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={isSyncing}
+              onRefresh={handleRefresh}
+              tintColor={Colors.brandBlue}
+              colors={[Colors.brandBlue]}
+            />
+          }
+        >
+          {filteredVendors.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Ionicons
+                name="people-outline"
+                size={38}
+                color={Colors.textMuted}
+              />
+              <Text style={styles.emptyTitle}>No matching partners found</Text>
+              <Text style={styles.emptySub}>
+                Clear your search or choose "All" to view all onboarded Packers
+                & Movers partners.
+              </Text>
+            </View>
+          ) : (
+            filteredVendors.map((v, idx) => {
+              const assignedOrdersCount = orders.filter(
+                o => o.vendor_id === v.vendor_id
+              ).length;
+              const vStatus: OnboardingStatus =
+                v.onboarding_status ||
+                (v.active ? 'Approved' : 'Pending Verification');
+              const badge = getStatusBadge(vStatus);
+              const cov =
+                v.service_coverage ||
+                getDefaultServiceCoverage(v.operating_locations);
+              const covSummary = summarizeCoverage(cov, v.operating_locations);
+              const agStatus = deriveAgreementStatus(v);
+              const isHighlighted =
+                idx === 0 || vStatus === 'Pending Verification';
 
-            return (
-              <TouchableOpacity
-                key={v.vendor_id}
-                style={styles.partnerCard}
-                onPress={() => router.push(`/partners/${v.vendor_id}`)}
-                activeOpacity={0.88}
-              >
-                {/* Partner Top Header */}
-                <View style={styles.cardTopRow}>
-                  <View style={styles.avatarRow}>
-                    <View style={styles.avatarBox}>
-                      <MaterialCommunityIcons
-                        name="truck-cargo-container"
-                        size={22}
-                        color={Colors.brandBlue}
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <View style={styles.nameRow}>
-                        <Text style={styles.partnerName}>
-                          {v.trade_name || v.name}
-                        </Text>
-                        <View style={styles.vendorIdBadge}>
-                          <Text style={styles.vendorIdText}>{v.vendor_id}</Text>
-                        </View>
-                      </View>
-                      <Text style={styles.ownerText}>
-                        Owner: {v.owner_name || v.name} • {v.business_type || 'Sole Proprietorship'}
+              return (
+                <TouchableOpacity
+                  key={v.vendor_id}
+                  style={[
+                    styles.partnerCard,
+                    isHighlighted && styles.partnerCardHighlighted,
+                  ]}
+                  onPress={() => router.push(`/partners/${v.vendor_id}`)}
+                  activeOpacity={0.86}
+                >
+                  {/* Top Row: Warm Orange Partner ID + Status Pill */}
+                  <View style={styles.cardTopRow}>
+                    <Text style={styles.partnerIdHeader} numberOfLines={1}>
+                      Partner #{v.vendor_id} • {v.trade_name || v.name}
+                    </Text>
+                    <View
+                      style={[
+                        styles.statusPill,
+                        { backgroundColor: badge.bg },
+                      ]}
+                    >
+                      <Text
+                        style={[styles.statusPillText, { color: badge.text }]}
+                      >
+                        {badge.label}
                       </Text>
                     </View>
                   </View>
 
-                  <View
-                    style={[
-                      styles.onboardingBadge,
-                      {
-                        backgroundColor: badge.bg,
-                        borderColor: badge.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.onboardingBadgeText,
-                        { color: badge.text },
-                      ]}
-                    >
-                      {badge.label}
+                  {/* 2-Column Body (Mirrors Reference UI Seller | Customer Layout) */}
+                  <View style={styles.dualColBody}>
+                    {/* Left Column: Coverage */}
+                    <View style={styles.dualColCell}>
+                      <Text style={styles.colMicroLabel}>Coverage</Text>
+                      <View style={styles.colContentRow}>
+                        <View
+                          style={[
+                            styles.colIconCircle,
+                            { backgroundColor: Colors.brandBlueLight },
+                          ]}
+                        >
+                          <MaterialCommunityIcons
+                            name="map-marker-distance"
+                            size={16}
+                            color={Colors.brandBlue}
+                          />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.colPrimaryVal} numberOfLines={1}>
+                            {cov.intra_city_enabled && cov.inter_city_enabled
+                              ? 'Intra + Inter-City'
+                              : cov.inter_city_enabled
+                                ? 'Inter-City'
+                                : 'Intra-City'}
+                          </Text>
+                          <Text style={styles.colSecondarySub} numberOfLines={2}>
+                            {cov.inter_city_enabled
+                              ? `${covSummary.interPickupText} → ${covSummary.interDeliveryText}`
+                              : covSummary.intraText}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+
+                    {/* Right Column: App Login & PDF Agreement */}
+                    <View style={styles.dualColCell}>
+                      <Text style={styles.colMicroLabel}>
+                        App Access & PDF
+                      </Text>
+                      <View style={styles.colContentRow}>
+                        <View
+                          style={[
+                            styles.colIconCircle,
+                            {
+                              backgroundColor: v.active
+                                ? Colors.emeraldLight
+                                : Colors.roseLight,
+                            },
+                          ]}
+                        >
+                          <Ionicons
+                            name={v.active ? 'lock-open' : 'lock-closed'}
+                            size={14}
+                            color={
+                              v.active ? Colors.emeraldDark : Colors.roseDark
+                            }
+                          />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={[
+                              styles.colPrimaryVal,
+                              {
+                                color: v.active
+                                  ? Colors.emeraldDark
+                                  : Colors.roseDark,
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {v.active ? 'Login Active' : 'Login Locked'}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.colSecondarySub,
+                              { color: getAgreementColor(agStatus) },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            PDF: {agStatus}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+                  </View>
+
+                  <View style={styles.dashedDivider} />
+
+                  {/* Clean Compact Footer */}
+                  <View style={styles.cardFooter}>
+                    <Text style={styles.footerMeta} numberOfLines={1}>
+                      +91 {v.mobile} • {v.crew_capacity || 4} Crew •{' '}
+                      {assignedOrdersCount} Orders
                     </Text>
+                    <View style={styles.manageLink}>
+                      <Text style={styles.manageLinkText}>Manage</Text>
+                      <Ionicons
+                        name="chevron-forward"
+                        size={14}
+                        color={Colors.brandBlue}
+                      />
+                    </View>
                   </View>
-                </View>
-
-                {/* Operating Locations Chips */}
-                <View style={styles.locationsRow}>
-                  <Ionicons
-                    name="location-sharp"
-                    size={13}
-                    color={Colors.brandBlue}
-                  />
-                  <Text style={styles.locationsLabel}>Hubs:</Text>
-                  <Text style={styles.locationsText} numberOfLines={1}>
-                    {(v.operating_locations || ['Coimbatore']).join(', ')}
-                  </Text>
-                </View>
-
-                {/* Document Verification & Fleet Strip */}
-                <View style={styles.docCapabilityStrip}>
-                  <View style={styles.stripItem}>
-                    <MaterialCommunityIcons
-                      name="file-document-check"
-                      size={15}
-                      color={
-                        totalDocsCount > 0 && verifiedDocsCount === totalDocsCount
-                          ? Colors.emeraldDark
-                          : Colors.amberGold
-                      }
-                    />
-                    <Text style={styles.stripText}>
-                      {totalDocsCount > 0
-                        ? `${verifiedDocsCount}/${totalDocsCount} Docs Verified`
-                        : 'No Docs Uploaded'}
-                    </Text>
-                  </View>
-
-                  <View style={styles.stripDivider} />
-
-                  <View style={styles.stripItem}>
-                    <MaterialCommunityIcons
-                      name="truck"
-                      size={15}
-                      color={Colors.navyDeep}
-                    />
-                    <Text style={styles.stripText} numberOfLines={1}>
-                      {(v.vehicle_types || ['Tata Ace'])[0]}
-                    </Text>
-                  </View>
-
-                  <View style={styles.stripDivider} />
-
-                  <View style={styles.stripItem}>
-                    <Ionicons
-                      name="person"
-                      size={13}
-                      color={Colors.navyDeep}
-                    />
-                    <Text style={styles.stripText}>
-                      {v.crew_capacity || 4} Crew
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Login & Activation Summary Row */}
-                <View style={styles.credentialsGrid}>
-                  <View style={styles.credCell}>
-                    <Text style={styles.credLabel}>LOGIN MOBILE</Text>
-                    <Text style={styles.credVal}>+91 {v.mobile}</Text>
-                  </View>
-                  <View style={styles.credCell}>
-                    <Text style={styles.credLabel}>AUTO-OTP</Text>
-                    <Text
-                      style={[styles.credVal, { color: Colors.brandBlue }]}
-                    >
-                      {v.last_otp || '4829'}
-                    </Text>
-                  </View>
-                  <View style={styles.credCell}>
-                    <Text style={styles.credLabel}>LOGIN ACCESS</Text>
-                    <Text
-                      style={[
-                        styles.credVal,
-                        {
-                          color: v.active
-                            ? Colors.emeraldDark
-                            : Colors.roseDark,
-                        },
-                      ]}
-                    >
-                      {v.active ? 'Active' : 'Locked'}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Action Footer */}
-                <View style={styles.actionFooter}>
-                  <Text style={styles.assignedOrdersText}>
-                    Assigned: {assignedOrdersCount} Orders
-                  </Text>
-                  <View style={styles.reviewBtn}>
-                    <Text style={styles.reviewBtnText}>
-                      {vStatus === 'Approved'
-                        ? 'View Profile'
-                        : 'Review & Verify (Admin)'}
-                    </Text>
-                    <Ionicons
-                      name="chevron-forward"
-                      size={14}
-                      color={
-                        vStatus === 'Approved'
-                          ? Colors.navyDeep
-                          : Colors.brandBlue
-                      }
-                    />
-                  </View>
-                </View>
-              </TouchableOpacity>
-            );
-          })
-        )}
-      </ScrollView>
+                </TouchableOpacity>
+              );
+            })
+          )}
+        </ScrollView>
+      </View>
     </View>
   );
 }
@@ -427,14 +510,12 @@ export default function PartnersManagementScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: Colors.offWhite,
+    backgroundColor: Colors.navyDeep,
   },
   heroHeader: {
     backgroundColor: Colors.navyDeep,
     paddingHorizontal: 16,
-    paddingBottom: 16,
-    borderBottomLeftRadius: 20,
-    borderBottomRightRadius: 20,
+    paddingBottom: 22,
   },
   topHeaderRow: {
     flexDirection: 'row',
@@ -442,44 +523,42 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 14,
   },
-  brandRow: {
+  headerCenterTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    color: Colors.white,
+    letterSpacing: -0.2,
+  },
+  onboardPillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    flex: 1,
-  },
-  greetingSub: {
-    fontSize: 9,
-    fontWeight: '800',
-    color: Colors.amberGold,
-    letterSpacing: 0.6,
-  },
-  headerTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-  onboardBtn: {
+    gap: 6,
     backgroundColor: Colors.amberGold,
-    borderRadius: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    borderRadius: 999,
+    paddingLeft: 12,
+    paddingRight: 4,
+    paddingVertical: 4,
   },
-  onboardBtnText: {
+  onboardPillText: {
     fontSize: 12,
     fontWeight: '800',
     color: Colors.navyDeep,
+  },
+  onboardPillCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: Colors.white,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   kpiRow: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(255,255,255,0.08)',
-    borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
+    borderRadius: 14,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
     marginBottom: 12,
   },
   kpiItem: {
@@ -487,251 +566,232 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   kpiVal: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '800',
-    color: '#FFFFFF',
+    color: Colors.white,
   },
   kpiLabel: {
     fontSize: 10,
-    color: 'rgba(255,255,255,0.7)',
-    marginTop: 2,
+    color: 'rgba(255,255,255,0.72)',
+    marginTop: 1,
   },
   kpiDivider: {
     width: 1,
-    height: 24,
-    backgroundColor: 'rgba(255,255,255,0.15)',
+    height: 22,
+    backgroundColor: 'rgba(255,255,255,0.16)',
   },
   searchBar: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(255,255,255,0.12)',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     gap: 8,
   },
   searchInput: {
     flex: 1,
-    color: '#FFFFFF',
+    color: Colors.white,
     fontSize: 13,
     padding: 0,
   },
+  sheetContainer: {
+    flex: 1,
+    backgroundColor: Colors.surface,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    marginTop: -10,
+    paddingTop: 10,
+  },
+  sheetHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: Colors.border,
+    alignSelf: 'center',
+    marginBottom: 10,
+  },
+  sheetTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    marginBottom: 8,
+    gap: 8,
+  },
+  sheetTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+    flex: 1,
+  },
+  refreshPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.brandBlueLight,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: Colors.brandBlueSoft,
+  },
+  refreshPillText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: Colors.brandBlue,
+  },
   filterStrip: {
-    backgroundColor: '#FFFFFF',
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.border,
+    paddingBottom: 10,
   },
   filterScroll: {
     paddingHorizontal: 16,
-    gap: 8,
+    gap: 7,
   },
-  statusChip: {
+  filterPill: {
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 20,
-    backgroundColor: Colors.offWhite,
+    borderRadius: 999,
+    backgroundColor: Colors.surfaceMuted,
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  statusChipActive: {
+  filterPillActive: {
     backgroundColor: Colors.navyDeep,
     borderColor: Colors.navyDeep,
   },
-  statusChipText: {
+  filterPillText: {
     fontSize: 11,
-    fontWeight: '600',
-    color: Colors.navyDeep,
-  },
-  statusChipTextActive: {
-    color: '#FFFFFF',
     fontWeight: '700',
+    color: Colors.textSecondary,
+  },
+  filterPillTextActive: {
+    color: Colors.white,
   },
   scrollContent: {
-    padding: 16,
-    paddingBottom: 40,
+    paddingHorizontal: 16,
+    paddingBottom: 32,
   },
   emptyCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 32,
+    backgroundColor: Colors.background,
+    borderRadius: 16,
+    padding: 28,
     alignItems: 'center',
-    justifyContent: 'center',
     borderWidth: 1,
     borderColor: Colors.border,
-    marginTop: 20,
+    marginTop: 14,
   },
   emptyTitle: {
     fontSize: 15,
-    fontWeight: '700',
-    color: Colors.navyDeep,
+    fontWeight: '800',
+    color: Colors.textPrimary,
     marginTop: 10,
   },
   emptySub: {
     fontSize: 12,
-    color: Colors.textMuted,
+    color: Colors.textSecondary,
     textAlign: 'center',
     marginTop: 4,
-    lineHeight: 16,
+    lineHeight: 17,
   },
   partnerCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
+    backgroundColor: Colors.surface,
+    borderRadius: 16,
     padding: 14,
     marginBottom: 12,
     borderWidth: 1,
     borderColor: Colors.border,
     ...Shadows.subtle,
   },
+  partnerCardHighlighted: {
+    borderColor: Colors.brandBlue,
+    borderWidth: 1.5,
+  },
   cardTopRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 10,
+  },
+  partnerIdHeader: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '800',
+    color: Colors.brandOrange,
+  },
+  statusPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  statusPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  dualColBody: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  dualColCell: {
+    flex: 1,
+  },
+  colMicroLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: Colors.textMuted,
+    marginBottom: 5,
+  },
+  colContentRow: {
+    flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
-    marginBottom: 8,
   },
-  avatarRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-  },
-  avatarBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
-    backgroundColor: '#EFF6FF',
+  colIconCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  nameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexWrap: 'wrap',
-  },
-  partnerName: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: Colors.navyDeep,
-  },
-  vendorIdBadge: {
-    backgroundColor: '#F1F5F9',
-    borderRadius: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-  },
-  vendorIdText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: Colors.navyDeep,
-  },
-  ownerText: {
-    fontSize: 11,
-    color: Colors.textMuted,
-    marginTop: 2,
-  },
-  onboardingBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  onboardingBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  locationsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#F8FAFC',
-    borderRadius: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    marginBottom: 10,
-  },
-  locationsLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: Colors.textMuted,
-  },
-  locationsText: {
-    fontSize: 11,
-    color: Colors.navyDeep,
-    fontWeight: '600',
-    flex: 1,
-  },
-  docCapabilityStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#F1F5F9',
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    marginBottom: 10,
-  },
-  stripItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    flex: 1,
-  },
-  stripText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: Colors.navyDeep,
-  },
-  stripDivider: {
-    width: 1,
-    height: 14,
-    backgroundColor: '#CBD5E1',
-    marginHorizontal: 6,
-  },
-  credentialsGrid: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    backgroundColor: Colors.offWhite,
-    borderRadius: 8,
-    padding: 8,
-    marginBottom: 10,
-  },
-  credCell: {
-    flex: 1,
-  },
-  credLabel: {
-    fontSize: 9,
-    fontWeight: '800',
-    color: Colors.textMuted,
-  },
-  credVal: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: Colors.navyDeep,
     marginTop: 1,
   },
-  actionFooter: {
+  colPrimaryVal: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+  },
+  colSecondarySub: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    marginTop: 2,
+    lineHeight: 14,
+  },
+  dashedDivider: {
+    borderBottomWidth: 1,
+    borderStyle: 'dashed',
+    borderBottomColor: Colors.border,
+    marginVertical: 10,
+  },
+  cardFooter: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: Colors.border,
+    gap: 8,
   },
-  assignedOrdersText: {
+  footerMeta: {
+    flex: 1,
     fontSize: 11,
-    color: Colors.textMuted,
     fontWeight: '600',
+    color: Colors.textSecondary,
   },
-  reviewBtn: {
+  manageLink: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
+    gap: 2,
   },
-  reviewBtnText: {
-    fontSize: 11,
-    fontWeight: '700',
+  manageLinkText: {
+    fontSize: 12,
+    fontWeight: '800',
     color: Colors.brandBlue,
   },
 });

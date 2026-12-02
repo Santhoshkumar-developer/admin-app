@@ -35,6 +35,7 @@ const SHEET_MODIFICATIONS = 'OrderModifications';
 const SHEET_CUSTOMERS = 'Customers';
 const SHEET_INVENTORY = 'Inventory';
 const SHEET_VEHICLES = 'Vehicles';
+const SHEET_CITY_STATES = 'CityStates';
 const SHEET_ACCOUNT_SETTINGS = 'AccountSettings';
 
 /**
@@ -69,6 +70,224 @@ const VEHICLE_HEADERS = [
   'rate_per_km',
   'active',
   'updated_at',
+  'is_deleted',
+  'deleted_at',
+  'deleted_by',
+];
+
+const CITY_STATE_HEADERS = [
+  'city_id',
+  'city',
+  'state',
+  'active',
+  'updated_at',
+  'is_deleted',
+  'deleted_at',
+  'deleted_by',
+];
+
+const DEFAULT_CITY_STATES = [
+  // Tamil Nadu
+  ['Coimbatore', 'Tamil Nadu'],
+  ['Chennai', 'Tamil Nadu'],
+  ['Madurai', 'Tamil Nadu'],
+  ['Trichy', 'Tamil Nadu'],
+  ['Salem', 'Tamil Nadu'],
+  ['Tiruppur', 'Tamil Nadu'],
+  ['Erode', 'Tamil Nadu'],
+  ['Namakkal', 'Tamil Nadu'],
+  ['Karur', 'Tamil Nadu'],
+  ['Pollachi', 'Tamil Nadu'],
+  ['Vellore', 'Tamil Nadu'],
+  ['Hosur', 'Tamil Nadu'],
+  ['Tirunelveli', 'Tamil Nadu'],
+  ['Thoothukudi', 'Tamil Nadu'],
+  ['Thanjavur', 'Tamil Nadu'],
+  ['Dindigul', 'Tamil Nadu'],
+  ['Nagercoil', 'Tamil Nadu'],
+  ['Kanchipuram', 'Tamil Nadu'],
+  ['Cuddalore', 'Tamil Nadu'],
+  ['Kumbakonam', 'Tamil Nadu'],
+  ['Sivakasi', 'Tamil Nadu'],
+  ['Virudhunagar', 'Tamil Nadu'],
+  ['Krishnagiri', 'Tamil Nadu'],
+  ['Dharmapuri', 'Tamil Nadu'],
+  ['Villupuram', 'Tamil Nadu'],
+  ['Pudukkottai', 'Tamil Nadu'],
+  ['Ooty', 'Tamil Nadu'],
+  ['Karaikudi', 'Tamil Nadu'],
+  // Karnataka
+  ['Bengaluru', 'Karnataka'],
+  ['Mysuru', 'Karnataka'],
+  ['Mangaluru', 'Karnataka'],
+  ['Hubballi-Dharwad', 'Karnataka'],
+  ['Belagavi', 'Karnataka'],
+  ['Kalaburagi', 'Karnataka'],
+  ['Davanagere', 'Karnataka'],
+  ['Ballari', 'Karnataka'],
+  ['Shivamogga', 'Karnataka'],
+  ['Tumakuru', 'Karnataka'],
+  ['Udupi', 'Karnataka'],
+  // Kerala
+  ['Kochi', 'Kerala'],
+  ['Thiruvananthapuram', 'Kerala'],
+  ['Kozhikode', 'Kerala'],
+  ['Thrissur', 'Kerala'],
+  ['Kollam', 'Kerala'],
+  ['Kannur', 'Kerala'],
+  ['Palakkad', 'Kerala'],
+  ['Alappuzha', 'Kerala'],
+  ['Kottayam', 'Kerala'],
+  ['Malappuram', 'Kerala'],
+  // Telangana
+  ['Hyderabad', 'Telangana'],
+  ['Secunderabad', 'Telangana'],
+  ['Warangal', 'Telangana'],
+  ['Nizamabad', 'Telangana'],
+  ['Karimnagar', 'Telangana'],
+  ['Khammam', 'Telangana'],
+  // Andhra Pradesh
+  ['Visakhapatnam', 'Andhra Pradesh'],
+  ['Vijayawada', 'Andhra Pradesh'],
+  ['Guntur', 'Andhra Pradesh'],
+  ['Tirupati', 'Andhra Pradesh'],
+  ['Nellore', 'Andhra Pradesh'],
+  ['Rajahmundry', 'Andhra Pradesh'],
+  ['Kakinada', 'Andhra Pradesh'],
+  ['Kurnool', 'Andhra Pradesh'],
+  ['Anantapur', 'Andhra Pradesh'],
+  ['Kadapa', 'Andhra Pradesh'],
+  // Puducherry
+  ['Puducherry', 'Puducherry'],
+  // Maharashtra
+  ['Mumbai', 'Maharashtra'],
+  ['Pune', 'Maharashtra'],
+  ['Nagpur', 'Maharashtra'],
+  ['Nashik', 'Maharashtra'],
+  ['Thane', 'Maharashtra'],
+  ['Navi Mumbai', 'Maharashtra'],
+  ['Aurangabad', 'Maharashtra'],
+  ['Solapur', 'Maharashtra'],
+  ['Kolhapur', 'Maharashtra'],
+  ['Amravati', 'Maharashtra'],
+  ['Sangli', 'Maharashtra'],
+  // Delhi
+  ['New Delhi', 'Delhi'],
+  ['Delhi NCR', 'Delhi'],
+  // Haryana
+  ['Gurugram', 'Haryana'],
+  ['Faridabad', 'Haryana'],
+  ['Panipat', 'Haryana'],
+  ['Ambala', 'Haryana'],
+  ['Karnal', 'Haryana'],
+  ['Hisar', 'Haryana'],
+  ['Rohtak', 'Haryana'],
+  // Uttar Pradesh
+  ['Noida', 'Uttar Pradesh'],
+  ['Ghaziabad', 'Uttar Pradesh'],
+  ['Lucknow', 'Uttar Pradesh'],
+  ['Kanpur', 'Uttar Pradesh'],
+  ['Agra', 'Uttar Pradesh'],
+  ['Varanasi', 'Uttar Pradesh'],
+  ['Prayagraj', 'Uttar Pradesh'],
+  ['Meerut', 'Uttar Pradesh'],
+  ['Bareilly', 'Uttar Pradesh'],
+  ['Aligarh', 'Uttar Pradesh'],
+  ['Moradabad', 'Uttar Pradesh'],
+  ['Gorakhpur', 'Uttar Pradesh'],
+  // Gujarat
+  ['Ahmedabad', 'Gujarat'],
+  ['Surat', 'Gujarat'],
+  ['Vadodara', 'Gujarat'],
+  ['Rajkot', 'Gujarat'],
+  ['Bhavnagar', 'Gujarat'],
+  ['Jamnagar', 'Gujarat'],
+  ['Gandhinagar', 'Gujarat'],
+  ['Vapi', 'Gujarat'],
+  ['Ankleshwar', 'Gujarat'],
+  ['Bharuch', 'Gujarat'],
+  // Rajasthan
+  ['Jaipur', 'Rajasthan'],
+  ['Jodhpur', 'Rajasthan'],
+  ['Udaipur', 'Rajasthan'],
+  ['Kota', 'Rajasthan'],
+  ['Ajmer', 'Rajasthan'],
+  ['Bikaner', 'Rajasthan'],
+  ['Alwar', 'Rajasthan'],
+  ['Bhilwara', 'Rajasthan'],
+  // West Bengal
+  ['Kolkata', 'West Bengal'],
+  ['Howrah', 'West Bengal'],
+  ['Siliguri', 'West Bengal'],
+  ['Durgapur', 'West Bengal'],
+  ['Asansol', 'West Bengal'],
+  // Madhya Pradesh
+  ['Indore', 'Madhya Pradesh'],
+  ['Bhopal', 'Madhya Pradesh'],
+  ['Jabalpur', 'Madhya Pradesh'],
+  ['Gwalior', 'Madhya Pradesh'],
+  ['Ujjain', 'Madhya Pradesh'],
+  // Punjab & Chandigarh
+  ['Ludhiana', 'Punjab'],
+  ['Amritsar', 'Punjab'],
+  ['Jalandhar', 'Punjab'],
+  ['Patiala', 'Punjab'],
+  ['Bathinda', 'Punjab'],
+  ['Mohali', 'Punjab'],
+  ['Chandigarh', 'Chandigarh'],
+  // Bihar
+  ['Patna', 'Bihar'],
+  ['Gaya', 'Bihar'],
+  ['Bhagalpur', 'Bihar'],
+  ['Muzaffarpur', 'Bihar'],
+  // Odisha
+  ['Bhubaneswar', 'Odisha'],
+  ['Cuttack', 'Odisha'],
+  ['Rourkela', 'Odisha'],
+  ['Puri', 'Odisha'],
+  ['Sambalpur', 'Odisha'],
+  // Jharkhand
+  ['Ranchi', 'Jharkhand'],
+  ['Jamshedpur', 'Jharkhand'],
+  ['Dhanbad', 'Jharkhand'],
+  ['Bokaro', 'Jharkhand'],
+  // Chhattisgarh
+  ['Raipur', 'Chhattisgarh'],
+  ['Bhilai', 'Chhattisgarh'],
+  ['Bilaspur', 'Chhattisgarh'],
+  // Assam & North-East
+  ['Guwahati', 'Assam'],
+  ['Silchar', 'Assam'],
+  ['Dibrugarh', 'Assam'],
+  ['Agartala', 'Tripura'],
+  ['Shillong', 'Meghalaya'],
+  ['Imphal', 'Manipur'],
+  ['Dimapur', 'Nagaland'],
+  ['Kohima', 'Nagaland'],
+  ['Aizawl', 'Mizoram'],
+  ['Itanagar', 'Arunachal Pradesh'],
+  ['Gangtok', 'Sikkim'],
+  // Uttarakhand & Himachal Pradesh
+  ['Dehradun', 'Uttarakhand'],
+  ['Haridwar', 'Uttarakhand'],
+  ['Roorkee', 'Uttarakhand'],
+  ['Haldwani', 'Uttarakhand'],
+  ['Rudrapur', 'Uttarakhand'],
+  ['Shimla', 'Himachal Pradesh'],
+  ['Baddi', 'Himachal Pradesh'],
+  ['Dharamshala', 'Himachal Pradesh'],
+  // Goa
+  ['Panaji', 'Goa'],
+  ['Margao', 'Goa'],
+  ['Vasco da Gama', 'Goa'],
+  // Jammu & Kashmir, Ladakh & Island/Coastal UTs
+  ['Srinagar', 'Jammu and Kashmir'],
+  ['Jammu', 'Jammu and Kashmir'],
+  ['Leh', 'Ladakh'],
+  ['Port Blair', 'Andaman and Nicobar Islands'],
+  ['Silvassa', 'Dadra and Nagar Haveli and Daman and Diu'],
+  ['Daman', 'Dadra and Nagar Haveli and Daman and Diu'],
+  ['Kavaratti', 'Lakshadweep'],
 ];
 
 const ACCOUNT_SETTINGS_HEADERS = [
@@ -153,6 +372,9 @@ const CUSTOMER_HEADERS = [
   'active',
   'notes',
   'created_at',
+  'is_deleted',
+  'deleted_at',
+  'deleted_by',
 ];
 
 const INVENTORY_HEADERS = [
@@ -161,6 +383,9 @@ const INVENTORY_HEADERS = [
   'volume_cft',
   'active',
   'updated_at',
+  'is_deleted',
+  'deleted_at',
+  'deleted_by',
 ];
 
 const VENDOR_HEADERS = [
@@ -193,7 +418,75 @@ const VENDOR_HEADERS = [
   'reviewed_by',
   'reviewed_at',
   'is_activated',
+  'email',
+  'alternate_mobile',
+  'gst_number',
+  'base_city',
+  'state',
+  'pincode',
+  'service_coverage_json',
+  'intra_city_cities',
+  'inter_city_pickup_cities',
+  'inter_city_delivery_cities',
+  'agreement_ref',
+  'agreement_status',
+  'agreement_uploaded_at',
+  'login_disabled_reason',
+  'last_login_at',
+  'login_updated_by',
+  'login_updated_at',
 ];
+
+function isTruthySheetBool(val) {
+  if (val === true || val === 1) return true;
+  if (typeof val === 'string') {
+    const clean = val.trim().toLowerCase();
+    return clean === 'true' || clean === 'yes' || clean === 'y' || clean === '1';
+  }
+  return false;
+}
+
+function checkVendorLoginEligibility(headers, row) {
+  const activeIdx = headers.indexOf('active');
+  const statusIdx = headers.indexOf('onboarding_status');
+  const reasonIdx = headers.indexOf('login_disabled_reason');
+  const correctionIdx = headers.indexOf('correction_remarks');
+  const notesIdx = headers.indexOf('admin_notes');
+
+  const isActive = activeIdx !== -1 ? isTruthySheetBool(row[activeIdx]) : false;
+  const status = statusIdx !== -1 ? String(row[statusIdx] || '').trim() : '';
+  const disabledReason = reasonIdx !== -1 ? String(row[reasonIdx] || '').trim() : '';
+  const correctionRemarks = correctionIdx !== -1 ? String(row[correctionIdx] || '').trim() : '';
+  const adminNotes = notesIdx !== -1 ? String(row[notesIdx] || '').trim() : '';
+
+  if (status === 'Pending Verification') {
+    return {
+      allowed: false,
+      error: 'Your onboarding application is pending Admin verification. Login access will be enabled once approved.',
+    };
+  }
+  if (status === 'Correction Requested') {
+    return {
+      allowed: false,
+      error: 'Onboarding corrections required: ' + (correctionRemarks || 'Please contact Admin to update your details.'),
+    };
+  }
+  if (status === 'Rejected') {
+    return {
+      allowed: false,
+      error: 'Onboarding application was rejected.' + (adminNotes ? ' Reason: ' + adminNotes : ''),
+    };
+  }
+  if (!isActive) {
+    return {
+      allowed: false,
+      error: disabledReason
+        ? 'Your Vendor App login is suspended: ' + disabledReason
+        : 'Your Vendor App login access is currently locked by Admin. Please contact support.',
+    };
+  }
+  return { allowed: true };
+}
 
 /**
  * 1-Click Database Initializer & Migration Tool.
@@ -226,6 +519,7 @@ function setupPackerSolutionsDatabase() {
       ['ADM001', ownerEmail, '9876543210', 'Rajesh Kumar (Owner)', 'Super Admin', true, nowIso],
       ['ADM002', 'dispatch@packersolutions.in', '9876543211', 'Anita Sharma', 'Dispatch Manager', true, nowIso],
       ['ADM003', 'finance@packersolutions.in', '9876543212', 'Vikram Menon', 'Finance Admin', true, nowIso],
+      ['ADM004', 'ops.admin@packersolutions.in', '9876543213', 'Priya Nair', 'Admin', true, nowIso],
     ];
     sampleAdmins.forEach(r => adminsSheet.appendRow(r));
   }
@@ -266,12 +560,38 @@ function setupPackerSolutionsDatabase() {
           { id: 'DOC-001-BIZ', category: 'business', title: 'GSTIN Certificate', docNumber: '33AABCK1234F1Z8', fileName: 'gst_kkm.pdf', status: 'Verified', uploadedAt: '2026-06-12T14:25:00.000Z' },
           { id: 'DOC-001-VEH', category: 'vehicle', title: 'Commercial Vehicle RC Book', docNumber: 'TN-38-BZ-4109', fileName: 'rc_tn38bz4109.pdf', status: 'Verified', uploadedAt: '2026-06-12T14:30:00.000Z' }
         ]),
+        '',
         'Approved',
         'All KYC identity, business GST and commercial vehicle documents verified.',
         '',
         'Kavitha R (Super Admin)',
         '2026-06-15T10:00:00.000Z',
-        true
+        true,
+        'kkm.movers@packersolutions.in',
+        '',
+        '33AABCK1234F1Z8',
+        'Coimbatore',
+        'Tamil Nadu',
+        '641012',
+        JSON.stringify({
+          intra_city_enabled: true,
+          intra_city_cities: ['Coimbatore', 'Tiruppur'],
+          intra_city_radius_km: 30,
+          inter_city_enabled: true,
+          inter_city_pickup_cities: ['Coimbatore', 'Tiruppur', 'Salem'],
+          inter_city_delivery_cities: ['Chennai', 'Bengaluru', 'Madurai', 'Kochi'],
+          inter_city_pan_india_delivery: false,
+        }),
+        'Coimbatore, Tiruppur',
+        'Coimbatore, Tiruppur, Salem',
+        'Chennai, Bengaluru, Madurai, Kochi',
+        'AGR-2026-001',
+        'Verified',
+        '2026-06-12T14:25:00.000Z',
+        '',
+        '',
+        'Kavitha R (Super Admin)',
+        '2026-06-15T10:00:00.000Z'
       ],
       // VND002: Pending Verification
       [
@@ -300,12 +620,38 @@ function setupPackerSolutionsDatabase() {
           { id: 'DOC-002-ID', category: 'identity', title: 'PAN Card', docNumber: 'ABCPS8812K', fileName: 'pan_muruganathan.pdf', status: 'Pending', uploadedAt: '2026-07-20T09:15:00.000Z' },
           { id: 'DOC-002-BIZ', category: 'business', title: 'MSME Certificate', docNumber: 'UDYAM-TN-28-0019283', fileName: 'udyam_srimurugan.pdf', status: 'Pending', uploadedAt: '2026-07-20T09:20:00.000Z' }
         ]),
+        '',
         'Pending Verification',
         'Awaiting Admin document audit & vehicle inspection.',
         '',
         '',
         '',
-        false
+        false,
+        '',
+        '',
+        '',
+        'Namakkal',
+        'Tamil Nadu',
+        '637001',
+        JSON.stringify({
+          intra_city_enabled: true,
+          intra_city_cities: ['Salem', 'Erode'],
+          intra_city_radius_km: 30,
+          inter_city_enabled: true,
+          inter_city_pickup_cities: ['Salem', 'Coimbatore', 'Erode'],
+          inter_city_delivery_cities: [],
+          inter_city_pan_india_delivery: true,
+        }),
+        'Salem, Erode',
+        'Salem, Coimbatore, Erode',
+        'Pan-India',
+        '',
+        'Not Uploaded',
+        '',
+        'Pending Admin verification',
+        '',
+        '',
+        ''
       ],
       // VND003: Correction Requested
       [
@@ -334,12 +680,38 @@ function setupPackerSolutionsDatabase() {
           { id: 'DOC-003-ID', category: 'identity', title: 'Aadhaar Card', docNumber: 'XXXX-XXXX-4412', fileName: 'aadhaar_senthil.pdf', status: 'Verified', uploadedAt: '2026-07-21T11:00:00.000Z' },
           { id: 'DOC-003-VEH', category: 'vehicle', title: 'Goods Carrier Insurance', docNumber: 'NIA-8829104', fileName: 'old_insurance.pdf', status: 'Correction Needed', uploadedAt: '2026-07-21T11:10:00.000Z', remarks: 'Expired policy submitted. Upload renewal.' }
         ]),
+        '',
         'Correction Requested',
         '',
         'Commercial vehicle insurance policy expired. Please upload current valid 2026-2027 renewal.',
         'Kavitha R (Super Admin)',
         '2026-07-22T16:40:00.000Z',
-        false
+        false,
+        '',
+        '',
+        '',
+        'Coimbatore',
+        'Tamil Nadu',
+        '641004',
+        JSON.stringify({
+          intra_city_enabled: true,
+          intra_city_cities: ['Coimbatore'],
+          intra_city_radius_km: 30,
+          inter_city_enabled: true,
+          inter_city_pickup_cities: ['Coimbatore', 'Madurai'],
+          inter_city_delivery_cities: ['Chennai', 'Trichy', 'Madurai'],
+          inter_city_pan_india_delivery: false,
+        }),
+        'Coimbatore',
+        'Coimbatore, Madurai',
+        'Chennai, Trichy, Madurai',
+        '',
+        'Correction Needed',
+        '',
+        'Documents require correction',
+        '',
+        'Kavitha R (Super Admin)',
+        '2026-07-22T16:40:00.000Z'
       ]
     ];
 
@@ -459,14 +831,18 @@ function setupPackerSolutionsDatabase() {
   if (vehiclesSheet.getLastRow() === 1) {
     const nowIso = new Date().toISOString();
     const sampleVehicles = [
-      ['VEH-001', 'Tata Ace / 1 Ton', 250, 18, true, nowIso],
-      ['VEH-002', 'Pickup / 1.5 Ton', 350, 22, true, nowIso],
-      ['VEH-003', '14 Ft Truck', 650, 28, true, nowIso],
-      ['VEH-004', '17 Ft Truck', 850, 34, true, nowIso],
-      ['VEH-005', '19 Ft Truck', 1050, 40, true, nowIso],
+      ['VEH-001', 'Tata Ace / 1 Ton', 250, 18, true, nowIso, false, '', ''],
+      ['VEH-002', 'Pickup / 1.5 Ton', 350, 22, true, nowIso, false, '', ''],
+      ['VEH-003', '14 Ft Truck', 650, 28, true, nowIso, false, '', ''],
+      ['VEH-004', '17 Ft Truck', 850, 34, true, nowIso, false, '', ''],
+      ['VEH-005', '19 Ft Truck', 1050, 40, true, nowIso, false, '', ''],
     ];
     sampleVehicles.forEach(r => vehiclesSheet.appendRow(r));
   }
+
+  // 8. Setup CityStates Master Sheet (Separate Master Tab)
+  ensureCityStatesSheet(ss, true);
+  upgradeMastersSchema(ss);
 
   let accountSettingsSheet = getOrCreateSheet(
     ss,
@@ -530,6 +906,67 @@ function upgradeVendorsSchema(ss) {
   });
 }
 
+function upgradeSheetColumns(ss, sheetName, expectedHeaders) {
+  const spreadsheet = ss || SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = spreadsheet.getSheetByName(sheetName);
+  if (!sheet) return;
+  const lastCol = sheet.getLastColumn();
+  if (lastCol === 0) return;
+  const currentHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  expectedHeaders.forEach(col => {
+    if (currentHeaders.indexOf(col) === -1) {
+      const newColIdx = sheet.getLastColumn() + 1;
+      sheet.getRange(1, newColIdx).setValue(col).setFontWeight('bold');
+    }
+  });
+}
+
+/**
+ * Safely appends soft-delete columns (`is_deleted`, `deleted_at`, `deleted_by`)
+ * to existing Customers, Inventory, Vehicles, and CityStates Master sheets.
+ */
+function upgradeMastersSchema(ss) {
+  const spreadsheet = ss || SpreadsheetApp.getActiveSpreadsheet();
+  upgradeSheetColumns(spreadsheet, SHEET_CUSTOMERS, CUSTOMER_HEADERS);
+  upgradeSheetColumns(spreadsheet, SHEET_INVENTORY, INVENTORY_HEADERS);
+  upgradeSheetColumns(spreadsheet, SHEET_VEHICLES, VEHICLE_HEADERS);
+  upgradeSheetColumns(spreadsheet, SHEET_CITY_STATES, CITY_STATE_HEADERS);
+}
+
+function setMasterSoftDeleteState(ss, sheetName, expectedHeaders, idColumnName, idValue, isDeleted, deletedAt, deletedBy) {
+  upgradeSheetColumns(ss, sheetName, expectedHeaders);
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet) return false;
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return false;
+  const headers = data[0];
+  const idIdx = Math.max(0, headers.indexOf(idColumnName));
+  const isDeletedIdx = headers.indexOf('is_deleted');
+  const deletedAtIdx = headers.indexOf('deleted_at');
+  const deletedByIdx = headers.indexOf('deleted_by');
+  const updatedAtIdx = headers.indexOf('updated_at');
+
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][idIdx]).trim() === String(idValue).trim()) {
+      const rowNum = i + 1;
+      if (isDeletedIdx !== -1) {
+        sheet.getRange(rowNum, isDeletedIdx + 1).setValue(Boolean(isDeleted));
+      }
+      if (deletedAtIdx !== -1) {
+        sheet.getRange(rowNum, deletedAtIdx + 1).setValue(isDeleted ? (deletedAt || new Date().toISOString()) : '');
+      }
+      if (deletedByIdx !== -1) {
+        sheet.getRange(rowNum, deletedByIdx + 1).setValue(isDeleted ? (deletedBy || 'Admin') : '');
+      }
+      if (updatedAtIdx !== -1) {
+        sheet.getRange(rowNum, updatedAtIdx + 1).setValue(new Date().toISOString());
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 function getOrCreateSheet(ss, name, headers) {
   let sheet = ss.getSheetByName(name);
   if (!sheet) {
@@ -538,6 +975,43 @@ function getOrCreateSheet(ss, name, headers) {
     sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
   }
   return sheet;
+}
+
+/**
+ * Ensures the separate `CityStates` Master sheet exists and seeds the default
+ * Indian City-State master dataset when newly created (or empty if seedIfEmpty=true).
+ */
+function ensureCityStatesSheet(ss, seedIfEmpty) {
+  const spreadsheet = ss || SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = spreadsheet.getSheetByName(SHEET_CITY_STATES);
+  let wasCreated = false;
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(SHEET_CITY_STATES);
+    sheet.appendRow(CITY_STATE_HEADERS);
+    sheet.getRange(1, 1, 1, CITY_STATE_HEADERS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    wasCreated = true;
+  }
+
+  if ((wasCreated || seedIfEmpty) && sheet.getLastRow() === 1) {
+    const nowIso = new Date().toISOString();
+    const rows = DEFAULT_CITY_STATES.map(function (pair, idx) {
+      const num = String(idx + 1).padStart(3, '0');
+      return ['CTY' + num, pair[0], pair[1], true, nowIso, false, '', ''];
+    });
+    if (rows.length > 0) {
+      sheet.getRange(2, 1, rows.length, CITY_STATE_HEADERS.length).setValues(rows);
+    }
+  }
+  return sheet;
+}
+
+/**
+ * Standalone helper runnable directly from the Apps Script toolbar to create
+ * and populate the separate `CityStates` Master sheet without touching other tabs.
+ */
+function setupCityStatesSheet() {
+  ensureCityStatesSheet(SpreadsheetApp.getActiveSpreadsheet(), true);
 }
 
 function sheetToObjects(sheetName) {
@@ -699,6 +1173,8 @@ function doGet(e) {
   try {
     upgradeVendorsSchema(ss);
     upgradeOrdersSchema(ss);
+    ensureCityStatesSheet(ss, false);
+    upgradeMastersSchema(ss);
     compileModificationsFromEntries(ss);
     syncVendorWalletFromTransactions(ss);
   } catch (syncErr) {}
@@ -716,6 +1192,7 @@ function doGet(e) {
     const customers = sheetToObjects(SHEET_CUSTOMERS);
     const inventory = sheetToObjects(SHEET_INVENTORY);
     const vehicles = sheetToObjects(SHEET_VEHICLES);
+    const cityStates = sheetToObjects(SHEET_CITY_STATES);
     const accountSettingsRows = sheetToObjects(SHEET_ACCOUNT_SETTINGS);
 
     return jsonResponse({
@@ -729,6 +1206,7 @@ function doGet(e) {
       customers: customers,
       inventory: inventory,
       vehicles: vehicles,
+      cityStates: cityStates,
       accountSettings: accountSettingsRows[0] || null,
       syncedAt: new Date().toISOString(),
     });
@@ -765,6 +1243,10 @@ function doPost(e) {
       for (let i = 1; i < data.length; i++) {
         const rowMobile = String(data[i][mobileIdx] || '').replace(/\D/g, '');
         if (rowMobile === cleanMobile) {
+          const eligibility = checkVendorLoginEligibility(headers, data[i]);
+          if (!eligibility.allowed) {
+            return jsonResponse({ success: false, error: eligibility.error });
+          }
           const generatedOtp = String(Math.floor(1000 + Math.random() * 9000));
           if (otpIdx !== -1) {
             sheet.getRange(i + 1, otpIdx + 1).setValue(generatedOtp);
@@ -799,16 +1281,23 @@ function doPost(e) {
       const otpIdx = headers.indexOf('last_otp');
       const tokenIdx = headers.indexOf('refresh_token');
       const expiryIdx = headers.indexOf('token_expires_at');
+      const lastLoginIdx = headers.indexOf('last_login_at');
 
       for (let i = 1; i < data.length; i++) {
         const rowMobile = String(data[i][mobileIdx] || '').replace(/\D/g, '');
         if (rowMobile === cleanMobile) {
+          const eligibility = checkVendorLoginEligibility(headers, data[i]);
+          if (!eligibility.allowed) {
+            return jsonResponse({ success: false, error: eligibility.error });
+          }
+
           const savedOtp = otpIdx !== -1 ? String(data[i][otpIdx] || '').trim() : '';
           if (!submittedOtp || submittedOtp.length !== 4 || (savedOtp && savedOtp !== submittedOtp)) {
             return jsonResponse({ success: false, error: 'Invalid 4-digit OTP. Please try again.' });
           }
 
           const now = Date.now();
+          const nowIso = new Date(now).toISOString();
           const expiresAt = now + SESSION_DURATION_MS;
           const accessToken = 'at_ps_' + now + '_' + Utilities.getUuid().slice(0, 8);
           const refreshToken = 'rt_ps_' + now + '_' + Utilities.getUuid().slice(0, 12);
@@ -819,6 +1308,9 @@ function doPost(e) {
           if (expiryIdx !== -1) {
             sheet.getRange(i + 1, expiryIdx + 1).setValue(new Date(expiresAt).toISOString());
           }
+          if (lastLoginIdx !== -1) {
+            sheet.getRange(i + 1, lastLoginIdx + 1).setValue(nowIso);
+          }
 
           const vendorObj = {};
           headers.forEach((h, idx) => {
@@ -826,6 +1318,7 @@ function doPost(e) {
           });
           vendorObj.refresh_token = refreshToken;
           vendorObj.token_expires_at = new Date(expiresAt).toISOString();
+          vendorObj.last_login_at = nowIso;
 
           return jsonResponse({
             success: true,
@@ -862,9 +1355,14 @@ function doPost(e) {
       for (let i = 1; i < data.length; i++) {
         const rowMobile = String(data[i][mobileIdx] || '').replace(/\D/g, '');
         if (rowMobile === cleanMobile) {
+          const eligibility = checkVendorLoginEligibility(headers, data[i]);
+          if (!eligibility.allowed) {
+            return jsonResponse({ success: false, error: eligibility.error });
+          }
+
           const savedToken = tokenIdx !== -1 ? String(data[i][tokenIdx] || '').trim() : '';
-          if (savedToken && incomingRefresh && savedToken !== incomingRefresh) {
-            return jsonResponse({ success: false, error: 'Session expired or invalidated. Please sign in again.' });
+          if (!savedToken || (incomingRefresh && savedToken !== incomingRefresh)) {
+            return jsonResponse({ success: false, error: 'Session expired or revoked by Admin. Please sign in again.' });
           }
 
           const now = Date.now();
@@ -1042,6 +1540,47 @@ function doPost(e) {
           case 'reviewed_by': return v.reviewed_by || '';
           case 'reviewed_at': return v.reviewed_at || '';
           case 'is_activated': return Boolean(v.is_activated !== undefined ? v.is_activated : v.active);
+          case 'email': return v.email || '';
+          case 'alternate_mobile': return v.alternate_mobile ? String(v.alternate_mobile).replace(/\D/g, '') : '';
+          case 'gst_number': return v.gst_number || '';
+          case 'base_city': return v.base_city || '';
+          case 'state': return v.state || '';
+          case 'pincode': return v.pincode || '';
+          case 'service_coverage_json':
+            return v.service_coverage
+              ? (typeof v.service_coverage === 'string' ? v.service_coverage : JSON.stringify(v.service_coverage))
+              : (v.service_coverage_json || '');
+          case 'intra_city_cities': {
+            const cov = v.service_coverage;
+            if (cov && cov.intra_city_enabled && Array.isArray(cov.intra_city_cities)) {
+              return cov.intra_city_cities.join(', ');
+            }
+            return v.intra_city_cities || '';
+          }
+          case 'inter_city_pickup_cities': {
+            const cov = v.service_coverage;
+            if (cov && cov.inter_city_enabled && Array.isArray(cov.inter_city_pickup_cities)) {
+              return cov.inter_city_pickup_cities.join(', ');
+            }
+            return v.inter_city_pickup_cities || '';
+          }
+          case 'inter_city_delivery_cities': {
+            const cov = v.service_coverage;
+            if (cov && cov.inter_city_enabled) {
+              if (cov.inter_city_pan_india_delivery) return 'Pan-India';
+              if (Array.isArray(cov.inter_city_delivery_cities)) {
+                return cov.inter_city_delivery_cities.join(', ');
+              }
+            }
+            return v.inter_city_delivery_cities || '';
+          }
+          case 'agreement_ref': return v.agreement_ref || '';
+          case 'agreement_status': return v.agreement_status || (v.agreement_url ? 'Pending Review' : 'Not Uploaded');
+          case 'agreement_uploaded_at': return v.agreement_uploaded_at || '';
+          case 'login_disabled_reason': return v.login_disabled_reason || '';
+          case 'last_login_at': return v.last_login_at || '';
+          case 'login_updated_by': return v.login_updated_by || '';
+          case 'login_updated_at': return v.login_updated_at || '';
           default: return v[header] !== undefined ? v[header] : '';
         }
       });
@@ -1052,6 +1591,36 @@ function doPost(e) {
         sheet.appendRow(rowValues);
       }
       return jsonResponse({ success: true, vendor: v });
+    }
+
+    // -------------------------------------------------------------
+    // ACTION: revokeVendorSession (Force-logout Vendor App)
+    // -------------------------------------------------------------
+    if (action === 'revokeVendorSession' && body.vendor_id) {
+      upgradeVendorsSchema(ss);
+      const sheet = ss.getSheetByName(SHEET_VENDORS);
+      if (!sheet) {
+        return jsonResponse({ success: false, error: 'Vendors sheet not found.' });
+      }
+      const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+      const data = sheet.getDataRange().getValues();
+      const vIdColIdx = headers.indexOf('vendor_id');
+      const tokenIdx = headers.indexOf('refresh_token');
+      const expiryIdx = headers.indexOf('token_expires_at');
+      const updatedByIdx = headers.indexOf('login_updated_by');
+      const updatedAtIdx = headers.indexOf('login_updated_at');
+
+      for (let i = 1; i < data.length; i++) {
+        if (String(data[i][vIdColIdx !== -1 ? vIdColIdx : 0]).trim() === String(body.vendor_id).trim()) {
+          const rowNum = i + 1;
+          if (tokenIdx !== -1) sheet.getRange(rowNum, tokenIdx + 1).setValue('');
+          if (expiryIdx !== -1) sheet.getRange(rowNum, expiryIdx + 1).setValue('');
+          if (updatedByIdx !== -1 && body.updated_by) sheet.getRange(rowNum, updatedByIdx + 1).setValue(body.updated_by);
+          if (updatedAtIdx !== -1) sheet.getRange(rowNum, updatedAtIdx + 1).setValue(new Date().toISOString());
+          return jsonResponse({ success: true, vendor_id: body.vendor_id, revoked: true });
+        }
+      }
+      return jsonResponse({ success: false, error: 'Vendor not found.' });
     }
 
     // -------------------------------------------------------------
@@ -1222,6 +1791,9 @@ function doPost(e) {
       // Update or create the vendor row in Vendors sheet with the Drive file URL in documents_json & agreement_url
       const docsColIdx = headers.indexOf('documents_json');
       const agreementUrlColIdx = headers.indexOf('agreement_url');
+      const agreementRefColIdx = headers.indexOf('agreement_ref');
+      const agreementStatusColIdx = headers.indexOf('agreement_status');
+      const agreementUploadedAtColIdx = headers.indexOf('agreement_uploaded_at');
       let foundRowNum = -1;
 
       for (let i = 1; i < data.length; i++) {
@@ -1256,6 +1828,15 @@ function doPost(e) {
         }
         if (agreementUrlColIdx !== -1) {
           sheet.getRange(foundRowNum, agreementUrlColIdx + 1).setValue(driveUrl);
+        }
+        if (agreementRefColIdx !== -1) {
+          sheet.getRange(foundRowNum, agreementRefColIdx + 1).setValue(newDoc.docNumber);
+        }
+        if (agreementStatusColIdx !== -1) {
+          sheet.getRange(foundRowNum, agreementStatusColIdx + 1).setValue('Pending Review');
+        }
+        if (agreementUploadedAtColIdx !== -1) {
+          sheet.getRange(foundRowNum, agreementUploadedAtColIdx + 1).setValue(uploadedAt);
         }
       } else {
         // Vendor row does not exist yet -> create the vendor row with vendor_id and the uploaded file URL
@@ -1525,11 +2106,12 @@ function doPost(e) {
     }
 
     // -------------------------------------------------------------
-    // ACTION: Customer Master CRUD (createCustomer, updateCustomer, deleteCustomer)
+    // ACTION: Customer Master CRUD (create, update, softDelete, restore, permanent delete)
     // -------------------------------------------------------------
     if ((action === 'createCustomer' || action === 'updateCustomer') && body.customer) {
       const c = body.customer;
       const sheet = getOrCreateSheet(ss, SHEET_CUSTOMERS, CUSTOMER_HEADERS);
+      upgradeSheetColumns(ss, SHEET_CUSTOMERS, CUSTOMER_HEADERS);
       const data = sheet.getDataRange().getValues();
       let rowIdx = -1;
       for (let i = 1; i < data.length; i++) {
@@ -1553,6 +2135,9 @@ function doPost(e) {
         Boolean(c.active !== false),
         c.notes || '',
         c.created_at || new Date().toISOString(),
+        Boolean(c.is_deleted === true),
+        c.deleted_at || '',
+        c.deleted_by || '',
       ];
       if (rowIdx !== -1) {
         sheet.getRange(rowIdx, 1, 1, rowValues.length).setValues([rowValues]);
@@ -1562,26 +2147,68 @@ function doPost(e) {
       return jsonResponse({ success: true, customer: c });
     }
 
+    if (action === 'softDeleteCustomer' && body.customer_id) {
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_CUSTOMERS,
+        CUSTOMER_HEADERS,
+        'customer_id',
+        body.customer_id,
+        true,
+        body.deleted_at,
+        body.deleted_by
+      );
+      return jsonResponse({ success: true, soft_deleted_id: body.customer_id });
+    }
+
+    if (action === 'restoreCustomer' && body.customer_id) {
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_CUSTOMERS,
+        CUSTOMER_HEADERS,
+        'customer_id',
+        body.customer_id,
+        false,
+        '',
+        ''
+      );
+      return jsonResponse({ success: true, restored_id: body.customer_id });
+    }
+
     if (action === 'deleteCustomer' && body.customer_id) {
-      const sheet = ss.getSheetByName(SHEET_CUSTOMERS);
-      if (sheet) {
-        const data = sheet.getDataRange().getValues();
-        for (let i = 1; i < data.length; i++) {
-          if (String(data[i][0]).trim() === String(body.customer_id).trim()) {
-            sheet.deleteRow(i + 1);
-            break;
+      if (body.permanent === true) {
+        const sheet = ss.getSheetByName(SHEET_CUSTOMERS);
+        if (sheet) {
+          const data = sheet.getDataRange().getValues();
+          for (let i = 1; i < data.length; i++) {
+            if (String(data[i][0]).trim() === String(body.customer_id).trim()) {
+              sheet.deleteRow(i + 1);
+              break;
+            }
           }
         }
+        return jsonResponse({ success: true, deleted_id: body.customer_id, permanent: true });
       }
-      return jsonResponse({ success: true, deleted_id: body.customer_id });
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_CUSTOMERS,
+        CUSTOMER_HEADERS,
+        'customer_id',
+        body.customer_id,
+        true,
+        body.deleted_at,
+        body.deleted_by
+      );
+      return jsonResponse({ success: true, soft_deleted_id: body.customer_id });
     }
 
     // -------------------------------------------------------------
-    // ACTION: Inventory Master CRUD (createInventoryItem, updateInventoryItem, deleteInventoryItem)
+    // ACTION: Inventory Master CRUD (create, update, softDelete, restore, permanent delete)
     // -------------------------------------------------------------
     if ((action === 'createInventoryItem' || action === 'updateInventoryItem') && body.item) {
       const it = body.item;
       const sheet = getOrCreateSheet(ss, SHEET_INVENTORY, INVENTORY_HEADERS);
+      upgradeSheetColumns(ss, SHEET_INVENTORY, INVENTORY_HEADERS);
       const data = sheet.getDataRange().getValues();
       let rowIdx = -1;
       for (let i = 1; i < data.length; i++) {
@@ -1596,6 +2223,9 @@ function doPost(e) {
         Number(it.volume_cft) || 0,
         Boolean(it.active !== false),
         it.updated_at || new Date().toISOString(),
+        Boolean(it.is_deleted === true),
+        it.deleted_at || '',
+        it.deleted_by || '',
       ];
       if (rowIdx !== -1) {
         sheet.getRange(rowIdx, 1, 1, rowValues.length).setValues([rowValues]);
@@ -1605,26 +2235,68 @@ function doPost(e) {
       return jsonResponse({ success: true, item: it });
     }
 
+    if (action === 'softDeleteInventoryItem' && body.item_id) {
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_INVENTORY,
+        INVENTORY_HEADERS,
+        'item_id',
+        body.item_id,
+        true,
+        body.deleted_at,
+        body.deleted_by
+      );
+      return jsonResponse({ success: true, soft_deleted_id: body.item_id });
+    }
+
+    if (action === 'restoreInventoryItem' && body.item_id) {
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_INVENTORY,
+        INVENTORY_HEADERS,
+        'item_id',
+        body.item_id,
+        false,
+        '',
+        ''
+      );
+      return jsonResponse({ success: true, restored_id: body.item_id });
+    }
+
     if (action === 'deleteInventoryItem' && body.item_id) {
-      const sheet = ss.getSheetByName(SHEET_INVENTORY);
-      if (sheet) {
-        const data = sheet.getDataRange().getValues();
-        for (let i = 1; i < data.length; i++) {
-          if (String(data[i][0]).trim() === String(body.item_id).trim()) {
-            sheet.deleteRow(i + 1);
-            break;
+      if (body.permanent === true) {
+        const sheet = ss.getSheetByName(SHEET_INVENTORY);
+        if (sheet) {
+          const data = sheet.getDataRange().getValues();
+          for (let i = 1; i < data.length; i++) {
+            if (String(data[i][0]).trim() === String(body.item_id).trim()) {
+              sheet.deleteRow(i + 1);
+              break;
+            }
           }
         }
+        return jsonResponse({ success: true, deleted_id: body.item_id, permanent: true });
       }
-      return jsonResponse({ success: true, deleted_id: body.item_id });
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_INVENTORY,
+        INVENTORY_HEADERS,
+        'item_id',
+        body.item_id,
+        true,
+        body.deleted_at,
+        body.deleted_by
+      );
+      return jsonResponse({ success: true, soft_deleted_id: body.item_id });
     }
 
     // -------------------------------------------------------------
-    // ACTION: Vehicle Master CRUD (createVehicle, updateVehicle, deleteVehicle)
+    // ACTION: Vehicle Master CRUD (create, update, softDelete, restore, permanent delete)
     // -------------------------------------------------------------
     if ((action === 'createVehicle' || action === 'updateVehicle') && body.vehicle) {
       const vh = body.vehicle;
       const sheet = getOrCreateSheet(ss, SHEET_VEHICLES, VEHICLE_HEADERS);
+      upgradeSheetColumns(ss, SHEET_VEHICLES, VEHICLE_HEADERS);
       const data = sheet.getDataRange().getValues();
       let rowIdx = -1;
       for (let i = 1; i < data.length; i++) {
@@ -1640,6 +2312,9 @@ function doPost(e) {
         Number(vh.rate_per_km) || 0,
         Boolean(vh.active !== false),
         vh.updated_at || new Date().toISOString(),
+        Boolean(vh.is_deleted === true),
+        vh.deleted_at || '',
+        vh.deleted_by || '',
       ];
       if (rowIdx !== -1) {
         sheet.getRange(rowIdx, 1, 1, rowValues.length).setValues([rowValues]);
@@ -1649,18 +2324,153 @@ function doPost(e) {
       return jsonResponse({ success: true, vehicle: vh });
     }
 
+    if (action === 'softDeleteVehicle' && body.vehicle_id) {
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_VEHICLES,
+        VEHICLE_HEADERS,
+        'vehicle_id',
+        body.vehicle_id,
+        true,
+        body.deleted_at,
+        body.deleted_by
+      );
+      return jsonResponse({ success: true, soft_deleted_id: body.vehicle_id });
+    }
+
+    if (action === 'restoreVehicle' && body.vehicle_id) {
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_VEHICLES,
+        VEHICLE_HEADERS,
+        'vehicle_id',
+        body.vehicle_id,
+        false,
+        '',
+        ''
+      );
+      return jsonResponse({ success: true, restored_id: body.vehicle_id });
+    }
+
     if (action === 'deleteVehicle' && body.vehicle_id) {
-      const sheet = ss.getSheetByName(SHEET_VEHICLES);
-      if (sheet) {
-        const data = sheet.getDataRange().getValues();
-        for (let i = 1; i < data.length; i++) {
-          if (String(data[i][0]).trim() === String(body.vehicle_id).trim()) {
-            sheet.deleteRow(i + 1);
-            break;
+      if (body.permanent === true) {
+        const sheet = ss.getSheetByName(SHEET_VEHICLES);
+        if (sheet) {
+          const data = sheet.getDataRange().getValues();
+          for (let i = 1; i < data.length; i++) {
+            if (String(data[i][0]).trim() === String(body.vehicle_id).trim()) {
+              sheet.deleteRow(i + 1);
+              break;
+            }
           }
         }
+        return jsonResponse({ success: true, deleted_id: body.vehicle_id, permanent: true });
       }
-      return jsonResponse({ success: true, deleted_id: body.vehicle_id });
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_VEHICLES,
+        VEHICLE_HEADERS,
+        'vehicle_id',
+        body.vehicle_id,
+        true,
+        body.deleted_at,
+        body.deleted_by
+      );
+      return jsonResponse({ success: true, soft_deleted_id: body.vehicle_id });
+    }
+
+    // -------------------------------------------------------------
+    // ACTION: City-State Master CRUD (create, update, softDelete, restore, permanent delete, seed)
+    // -------------------------------------------------------------
+    if ((action === 'createCityState' || action === 'updateCityState') && body.cityState) {
+      const cs = body.cityState;
+      const sheet = ensureCityStatesSheet(ss, false);
+      upgradeSheetColumns(ss, SHEET_CITY_STATES, CITY_STATE_HEADERS);
+      const data = sheet.getDataRange().getValues();
+      let rowIdx = -1;
+      for (let i = 1; i < data.length; i++) {
+        if (String(data[i][0]).trim() === String(cs.city_id).trim()) {
+          rowIdx = i + 1;
+          break;
+        }
+      }
+      const rowValues = [
+        cs.city_id,
+        String(cs.city || '').trim(),
+        String(cs.state || '').trim(),
+        Boolean(cs.active !== false),
+        cs.updated_at || new Date().toISOString(),
+        Boolean(cs.is_deleted === true),
+        cs.deleted_at || '',
+        cs.deleted_by || '',
+      ];
+      if (rowIdx !== -1) {
+        sheet.getRange(rowIdx, 1, 1, rowValues.length).setValues([rowValues]);
+      } else {
+        sheet.appendRow(rowValues);
+      }
+      return jsonResponse({ success: true, cityState: cs });
+    }
+
+    if (action === 'softDeleteCityState' && body.city_id) {
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_CITY_STATES,
+        CITY_STATE_HEADERS,
+        'city_id',
+        body.city_id,
+        true,
+        body.deleted_at,
+        body.deleted_by
+      );
+      return jsonResponse({ success: true, soft_deleted_id: body.city_id });
+    }
+
+    if (action === 'restoreCityState' && body.city_id) {
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_CITY_STATES,
+        CITY_STATE_HEADERS,
+        'city_id',
+        body.city_id,
+        false,
+        '',
+        ''
+      );
+      return jsonResponse({ success: true, restored_id: body.city_id });
+    }
+
+    if (action === 'deleteCityState' && body.city_id) {
+      if (body.permanent === true) {
+        const sheet = ss.getSheetByName(SHEET_CITY_STATES);
+        if (sheet) {
+          const data = sheet.getDataRange().getValues();
+          for (let i = 1; i < data.length; i++) {
+            if (String(data[i][0]).trim() === String(body.city_id).trim()) {
+              sheet.deleteRow(i + 1);
+              break;
+            }
+          }
+        }
+        return jsonResponse({ success: true, deleted_id: body.city_id, permanent: true });
+      }
+      setMasterSoftDeleteState(
+        ss,
+        SHEET_CITY_STATES,
+        CITY_STATE_HEADERS,
+        'city_id',
+        body.city_id,
+        true,
+        body.deleted_at,
+        body.deleted_by
+      );
+      return jsonResponse({ success: true, soft_deleted_id: body.city_id });
+    }
+
+    if (action === 'seedCityStates') {
+      ensureCityStatesSheet(ss, true);
+      const cityStates = sheetToObjects(SHEET_CITY_STATES);
+      return jsonResponse({ success: true, cityStates: cityStates });
     }
 
     // -------------------------------------------------------------
@@ -1700,6 +2510,23 @@ function doPost(e) {
         sheet.appendRow(rowValues);
       }
       return jsonResponse({ success: true, admin: adm });
+    }
+
+    // -------------------------------------------------------------
+    // ACTION: deleteAdmin (Super Admin removes an admin user account)
+    // -------------------------------------------------------------
+    if (action === 'deleteAdmin' && body.admin_id) {
+      const sheet = ss.getSheetByName(SHEET_ADMINS);
+      if (sheet) {
+        const data = sheet.getDataRange().getValues();
+        for (let i = 1; i < data.length; i++) {
+          if (String(data[i][0]).trim() === String(body.admin_id).trim()) {
+            sheet.deleteRow(i + 1);
+            break;
+          }
+        }
+      }
+      return jsonResponse({ success: true, deleted_id: body.admin_id });
     }
 
     // -------------------------------------------------------------

@@ -8,6 +8,7 @@ import {
   ScrollView,
   Switch,
   Modal,
+  Alert,
   KeyboardAvoidingView,
   Platform,
   StatusBar as RNStatusBar,
@@ -22,10 +23,45 @@ import { useAdminStore } from '../../src/store/adminStore';
 import { Colors, Shadows } from '../../src/theme/colors';
 import { CompanyLogo } from '../../src/components/CompanyLogo';
 import { LoadingDots } from '../../src/components/LoadingDots';
+import { AdminRole, AdminUser } from '../../src/types/models';
 
 const ACCOUNT_SETTINGS_STORAGE_KEY = '@packersolutions_account_settings_v1';
 
+const ADMIN_ROLES: AdminRole[] = [
+  'Super Admin',
+  'Admin',
+  'Dispatch Manager',
+  'Finance Admin',
+];
+
+function getRoleSummary(role: AdminRole): string {
+  switch (role) {
+    case 'Super Admin':
+      return 'Full rights · Restore, Permanent Delete & Admin Users';
+    case 'Admin':
+      return 'Full operations · Soft Delete only';
+    case 'Dispatch Manager':
+      return 'Orders, Partners & Masters (Soft Delete)';
+    case 'Finance Admin':
+      return 'Wallet, Settlements & Penalty Ledger';
+  }
+}
+
+function getRoleBadgeColors(role: AdminRole): { bg: string; text: string } {
+  switch (role) {
+    case 'Super Admin':
+      return { bg: Colors.amberLight, text: Colors.amberDark };
+    case 'Admin':
+      return { bg: Colors.brandBlueLight, text: Colors.brandBlueDark };
+    case 'Dispatch Manager':
+      return { bg: Colors.emeraldLight, text: Colors.emeraldDark };
+    case 'Finance Admin':
+      return { bg: Colors.purpleLight, text: Colors.purpleAdmin };
+  }
+}
+
 type MenuSectionKey =
+  | 'admins'
   | 'personal'
   | 'business'
   | 'notifications'
@@ -69,14 +105,33 @@ export default function AccountScreen() {
   );
 
   const currentAdmin = useAdminStore(state => state.currentAdmin);
+  const admins = useAdminStore(state => state.admins);
+  const canManageAdmins = useAdminStore(state => state.canManageAdmins);
+  const createAdminUser = useAdminStore(state => state.createAdminUser);
   const updateAdminUser = useAdminStore(state => state.updateAdminUser);
+  const toggleAdminActiveStatus = useAdminStore(
+    state => state.toggleAdminActiveStatus
+  );
+  const deleteAdminUser = useAdminStore(state => state.deleteAdminUser);
   const accountSettings = useAdminStore(state => state.accountSettings);
   const saveAccountSettings = useAdminStore(state => state.saveAccountSettings);
   const logout = useAdminStore(state => state.logout);
 
+  const isSuperAdmin = canManageAdmins();
+
   const [expandedSection, setExpandedSection] =
     useState<MenuSectionKey | null>('personal');
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+
+  // Admin Users Management Modal State (Super Admin Only)
+  const [adminModalVisible, setAdminModalVisible] = useState(false);
+  const [editingAdmin, setEditingAdmin] = useState<AdminUser | null>(null);
+  const [admName, setAdmName] = useState('');
+  const [admMobile, setAdmMobile] = useState('');
+  const [admEmail, setAdmEmail] = useState('');
+  const [admRole, setAdmRole] = useState<AdminRole>('Admin');
+  const [admActive, setAdmActive] = useState(true);
+  const [isSavingAdmin, setIsSavingAdmin] = useState(false);
 
   // 1. Personal Details
   const [fullName, setFullName] = useState(currentAdmin.name);
@@ -232,6 +287,107 @@ export default function AccountScreen() {
     await persistAccountSettings(business, updated);
   };
 
+  const openAddAdminModal = () => {
+    setEditingAdmin(null);
+    setAdmName('');
+    setAdmMobile('');
+    setAdmEmail('');
+    setAdmRole('Admin');
+    setAdmActive(true);
+    setAdminModalVisible(true);
+  };
+
+  const openEditAdminModal = (admin: AdminUser) => {
+    setEditingAdmin(admin);
+    setAdmName(admin.name);
+    setAdmMobile(admin.mobile);
+    setAdmEmail(admin.email);
+    setAdmRole(admin.role);
+    setAdmActive(admin.active);
+    setAdminModalVisible(true);
+  };
+
+  const handleSaveAdminUser = async () => {
+    if (isSavingAdmin) return;
+    if (!admName.trim()) {
+      Alert.alert('Required', 'Please enter the admin user name.');
+      return;
+    }
+    const cleanMobile = admMobile.replace(/\D/g, '');
+    if (cleanMobile.length !== 10) {
+      Alert.alert('Required', 'Please enter a valid 10-digit mobile number.');
+      return;
+    }
+    if (!admEmail.trim()) {
+      Alert.alert('Required', 'Please enter an email address.');
+      return;
+    }
+
+    setIsSavingAdmin(true);
+    try {
+      if (editingAdmin) {
+        await updateAdminUser(editingAdmin.admin_id, {
+          name: admName.trim(),
+          mobile: cleanMobile,
+          email: admEmail.trim().toLowerCase(),
+          role: admRole,
+          active: admActive,
+        });
+        showFeedback(`Updated ${admName.trim()} (${admRole}).`);
+      } else {
+        const created = await createAdminUser({
+          name: admName.trim(),
+          mobile: cleanMobile,
+          email: admEmail.trim().toLowerCase(),
+          role: admRole,
+          active: admActive,
+        });
+        showFeedback(`Created ${created.name} (${created.role}).`);
+      }
+      setAdminModalVisible(false);
+    } catch (err: any) {
+      Alert.alert('Unable to Save', err?.message || 'Could not save admin user.');
+    } finally {
+      setIsSavingAdmin(false);
+    }
+  };
+
+  const handleToggleAdminActive = async (admin: AdminUser) => {
+    try {
+      await toggleAdminActiveStatus(admin.admin_id);
+      showFeedback(
+        `${admin.name} ${admin.active ? 'deactivated' : 'activated'}.`
+      );
+    } catch (err: any) {
+      Alert.alert('Action Blocked', err?.message || 'Unable to update status.');
+    }
+  };
+
+  const confirmDeleteAdmin = (admin: AdminUser) => {
+    Alert.alert(
+      'Remove Admin Account',
+      `Permanently remove ${admin.name} (${admin.role}) from Admin Users?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await deleteAdminUser(admin.admin_id);
+              showFeedback(`Removed ${admin.name} (${admin.admin_id}).`);
+            } catch (err: any) {
+              Alert.alert(
+                'Action Blocked',
+                err?.message || 'Unable to remove admin user.'
+              );
+            }
+          },
+        },
+      ]
+    );
+  };
+
   return (
     <KeyboardAvoidingView style={styles.screen} behavior="padding">
       <StatusBar style="light" />
@@ -291,6 +447,192 @@ export default function AccountScreen() {
               color={Colors.brandBlue}
             />
             <Text style={styles.feedbackText}>{feedbackBanner}</Text>
+          </View>
+        )}
+
+        {/* 0. Admin Users & Roles Management (Super Admin Only) */}
+        {isSuperAdmin && (
+          <View style={styles.menuCard}>
+            <TouchableOpacity
+              style={styles.menuHeader}
+              activeOpacity={0.75}
+              onPress={() => toggleSection('admins')}
+            >
+              <View
+                style={[
+                  styles.menuIconBox,
+                  { backgroundColor: Colors.amberLight },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name="shield-crown-outline"
+                  size={20}
+                  color={Colors.amberDark}
+                />
+              </View>
+              <View style={styles.menuHeaderText}>
+                <Text style={styles.menuTitle}>Admin Users & Roles</Text>
+                <Text style={styles.menuSubtitle}>
+                  {admins.length} team account{admins.length === 1 ? '' : 's'} ·
+                  Super Admin, Admin & staff permissions
+                </Text>
+              </View>
+              <Ionicons
+                name={expandedSection === 'admins' ? 'chevron-up' : 'chevron-down'}
+                size={20}
+                color={Colors.textMuted}
+              />
+            </TouchableOpacity>
+
+            {expandedSection === 'admins' && (
+              <View style={styles.menuBody}>
+                <View style={styles.adminTopBar}>
+                  <Text style={styles.adminHintText}>
+                    Super Admin has full rights (restore & hard delete). Admin
+                    can operate normally and only soft delete.
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.addAdminBtn}
+                    onPress={openAddAdminModal}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="person-add" size={14} color={Colors.navyDeep} />
+                    <Text style={styles.addAdminBtnText}>Add Admin</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {admins.map(adm => {
+                  const isMe = adm.admin_id === currentAdmin.admin_id;
+                  const roleStyle = getRoleBadgeColors(adm.role);
+                  return (
+                    <View key={adm.admin_id} style={styles.adminRowCard}>
+                      <View style={styles.adminRowTop}>
+                        <View style={{ flex: 1 }}>
+                          <View style={styles.adminNameRow}>
+                            <Text style={styles.adminRowName}>{adm.name}</Text>
+                            {isMe && (
+                              <View style={styles.currentSessionPill}>
+                                <Text style={styles.currentSessionPillText}>
+                                  You
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+                          <Text style={styles.adminRowSub}>
+                            {adm.admin_id} • +91 {adm.mobile}
+                          </Text>
+                          <Text style={styles.adminRowSub}>{adm.email}</Text>
+                        </View>
+                        <View style={{ alignItems: 'flex-end', gap: 5 }}>
+                          <View
+                            style={[
+                              styles.adminRoleChip,
+                              { backgroundColor: roleStyle.bg },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.adminRoleChipText,
+                                { color: roleStyle.text },
+                              ]}
+                            >
+                              {adm.role}
+                            </Text>
+                          </View>
+                          <View
+                            style={[
+                              styles.adminStatusChip,
+                              {
+                                backgroundColor: adm.active
+                                  ? Colors.emeraldLight
+                                  : Colors.roseLight,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.adminStatusChipText,
+                                {
+                                  color: adm.active
+                                    ? Colors.emeraldDark
+                                    : Colors.roseDark,
+                                },
+                              ]}
+                            >
+                              {adm.active ? 'Active' : 'Inactive'}
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+
+                      <Text style={styles.adminPermHint}>
+                        {getRoleSummary(adm.role)}
+                      </Text>
+
+                      <View style={styles.adminRowActions}>
+                        <TouchableOpacity
+                          style={styles.adminActionLink}
+                          onPress={() => openEditAdminModal(adm)}
+                        >
+                          <Ionicons
+                            name="create-outline"
+                            size={14}
+                            color={Colors.brandBlue}
+                          />
+                          <Text style={styles.adminActionText}>Edit</Text>
+                        </TouchableOpacity>
+
+                        {!isMe && (
+                          <>
+                            <TouchableOpacity
+                              style={styles.adminActionLink}
+                              onPress={() => handleToggleAdminActive(adm)}
+                            >
+                              <Ionicons
+                                name={
+                                  adm.active
+                                    ? 'pause-circle-outline'
+                                    : 'play-circle-outline'
+                                }
+                                size={14}
+                                color={Colors.amberDark}
+                              />
+                              <Text
+                                style={[
+                                  styles.adminActionText,
+                                  { color: Colors.amberDark },
+                                ]}
+                              >
+                                {adm.active ? 'Deactivate' : 'Activate'}
+                              </Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              style={styles.adminActionLink}
+                              onPress={() => confirmDeleteAdmin(adm)}
+                            >
+                              <Ionicons
+                                name="trash-outline"
+                                size={14}
+                                color={Colors.roseDark}
+                              />
+                              <Text
+                                style={[
+                                  styles.adminActionText,
+                                  { color: Colors.roseDark },
+                                ]}
+                              >
+                                Remove
+                              </Text>
+                            </TouchableOpacity>
+                          </>
+                        )}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
           </View>
         )}
 
@@ -620,6 +962,129 @@ export default function AccountScreen() {
           )}
         </View>
       </ScrollView>
+
+      {/* Add / Edit Admin User Modal (Super Admin Only) */}
+      <Modal
+        visible={adminModalVisible}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={() => setAdminModalVisible(false)}
+      >
+        <KeyboardAvoidingView behavior="padding" style={styles.modalOverlay}>
+          <View
+            style={[
+              styles.modalCard,
+              { maxHeight: '88%', paddingBottom: Math.max(insets.bottom, 18) + 10 },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {editingAdmin ? 'Edit Admin User' : 'Add Admin User'}
+              </Text>
+              <TouchableOpacity onPress={() => setAdminModalVisible(false)}>
+                <Ionicons name="close" size={22} color={Colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <Text style={styles.label}>ROLE & PERMISSIONS</Text>
+              <View style={styles.roleOptionGrid}>
+                {ADMIN_ROLES.map(role => {
+                  const selected = admRole === role;
+                  return (
+                    <TouchableOpacity
+                      key={role}
+                      style={[
+                        styles.roleOptionChip,
+                        selected && styles.roleOptionChipActive,
+                      ]}
+                      onPress={() => setAdmRole(role)}
+                      activeOpacity={0.8}
+                    >
+                      <Text
+                        style={[
+                          styles.roleOptionText,
+                          selected && styles.roleOptionTextActive,
+                        ]}
+                      >
+                        {role}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <Text style={styles.roleSummaryNote}>
+                {getRoleSummary(admRole)}
+              </Text>
+
+              <Text style={styles.label}>FULL NAME *</Text>
+              <TextInput
+                style={styles.input}
+                value={admName}
+                onChangeText={setAdmName}
+                placeholder="e.g. Priya Nair"
+                placeholderTextColor={Colors.textMuted}
+              />
+
+              <Text style={styles.label}>MOBILE NUMBER (10 DIGITS) *</Text>
+              <TextInput
+                style={styles.input}
+                value={admMobile}
+                onChangeText={t => setAdmMobile(t.replace(/\D/g, ''))}
+                placeholder="9876543213"
+                placeholderTextColor={Colors.textMuted}
+                keyboardType="phone-pad"
+                maxLength={10}
+              />
+
+              <Text style={styles.label}>EMAIL ADDRESS *</Text>
+              <TextInput
+                style={styles.input}
+                value={admEmail}
+                onChangeText={setAdmEmail}
+                placeholder="admin@packersolutions.in"
+                placeholderTextColor={Colors.textMuted}
+                keyboardType="email-address"
+                autoCapitalize="none"
+              />
+
+              <View style={styles.toggleRow}>
+                <View style={{ flex: 1, paddingRight: 12 }}>
+                  <Text style={styles.toggleTitle}>Account Active</Text>
+                  <Text style={styles.toggleDesc}>
+                    Allow this user to sign in with their mobile number
+                  </Text>
+                </View>
+                <Switch
+                  value={admActive}
+                  onValueChange={setAdmActive}
+                  disabled={editingAdmin?.admin_id === currentAdmin.admin_id}
+                  trackColor={{ false: Colors.border, true: Colors.brandBlueSoft }}
+                  thumbColor={admActive ? Colors.brandBlue : Colors.textMuted}
+                />
+              </View>
+
+              <TouchableOpacity
+                style={[styles.primaryBtn, isSavingAdmin && { opacity: 0.75 }]}
+                onPress={handleSaveAdminUser}
+                disabled={isSavingAdmin}
+              >
+                {isSavingAdmin ? (
+                  <LoadingDots color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.primaryBtnText}>
+                    {editingAdmin ? 'Update Admin User' : 'Create Admin User'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       {/* Privacy Policy / Terms Modal */}
       <Modal
@@ -1055,5 +1520,147 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 20,
     color: Colors.textSecondary,
+  },
+  adminTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 12,
+    backgroundColor: Colors.background,
+    borderRadius: 12,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  adminHintText: {
+    flex: 1,
+    fontSize: 11,
+    lineHeight: 16,
+    color: Colors.textSecondary,
+    fontWeight: '600',
+  },
+  addAdminBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.amberGold,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  addAdminBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: Colors.navyDeep,
+  },
+  adminRowCard: {
+    backgroundColor: Colors.background,
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  adminRowTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  adminNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  adminRowName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+  },
+  adminRowSub: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    marginTop: 2,
+  },
+  adminRoleChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  adminRoleChipText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  adminStatusChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  adminStatusChipText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  adminPermHint: {
+    fontSize: 11,
+    color: Colors.textMuted,
+    fontWeight: '600',
+    marginTop: 8,
+  },
+  adminRowActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 14,
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+  },
+  adminActionLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  adminActionText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.brandBlue,
+  },
+  roleOptionGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 6,
+  },
+  roleOptionChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.surfaceMuted,
+  },
+  roleOptionChipActive: {
+    backgroundColor: Colors.navyDeep,
+    borderColor: Colors.navyDeep,
+  },
+  roleOptionText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.textSecondary,
+  },
+  roleOptionTextActive: {
+    color: Colors.white,
+  },
+  roleSummaryNote: {
+    fontSize: 11,
+    color: Colors.brandBlueDark,
+    backgroundColor: Colors.brandBlueLight,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    marginBottom: 8,
+    fontWeight: '600',
   },
 });

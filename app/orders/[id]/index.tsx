@@ -15,6 +15,7 @@ import { AppHeader } from '../../../src/components/AppHeader';
 import { useAdminStore } from '../../../src/store/adminStore';
 import { Colors, Shadows } from '../../../src/theme/colors';
 import { OrderStatus } from '../../../src/types/models';
+import { summarizeCoverage } from '../../../src/utils/pdfUpload';
 
 const STATUS_CHOICES: OrderStatus[] = [
   'Available',
@@ -163,11 +164,18 @@ export default function AdminOrderDetailsScreen() {
   const matchingVendors = vendors.filter(v => {
     const q = vendorSearch.trim().toLowerCase();
     if (!q) return true;
+    const covCities = [
+      ...(v.operating_locations || []),
+      ...(v.service_coverage?.intra_city_cities || []),
+      ...(v.service_coverage?.inter_city_pickup_cities || []),
+      ...(v.service_coverage?.inter_city_delivery_cities || []),
+    ];
     return (
       v.name.toLowerCase().includes(q) ||
       (v.trade_name && v.trade_name.toLowerCase().includes(q)) ||
       v.vendor_id.toLowerCase().includes(q) ||
-      (v.mobile && v.mobile.toLowerCase().includes(q))
+      (v.mobile && v.mobile.toLowerCase().includes(q)) ||
+      covCities.some(c => c.toLowerCase().includes(q))
     );
   });
 
@@ -1059,6 +1067,10 @@ export default function AdminOrderDetailsScreen() {
                 ) : (
                   matchingVendors.map(v => {
                     const isSelected = order.vendor_id === v.vendor_id;
+                    const cov = summarizeCoverage(
+                      v.service_coverage,
+                      v.operating_locations
+                    );
                     return (
                       <TouchableOpacity
                         key={v.vendor_id}
@@ -1073,12 +1085,45 @@ export default function AdminOrderDetailsScreen() {
                         }}
                       >
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.vendorOptionName}>
-                            {v.trade_name || v.name}
-                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Text style={styles.vendorOptionName}>
+                              {v.trade_name || v.name}
+                            </Text>
+                            <View
+                              style={{
+                                paddingHorizontal: 7,
+                                paddingVertical: 2,
+                                borderRadius: 999,
+                                backgroundColor: v.active
+                                  ? Colors.emeraldLight
+                                  : Colors.roseLight,
+                              }}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: 9,
+                                  fontWeight: '800',
+                                  color: v.active
+                                    ? Colors.emeraldDark
+                                    : Colors.roseDark,
+                                }}
+                              >
+                                {v.active ? 'Active' : 'Locked'}
+                              </Text>
+                            </View>
+                          </View>
                           <Text style={styles.vendorOptionMeta}>
                             {v.vendor_id}
                             {v.mobile ? ` · ${v.mobile}` : ''}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.vendorOptionMeta,
+                              { color: Colors.brandBlue, marginTop: 2 },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {cov.shortLine}
                           </Text>
                         </View>
                         {isSelected && (
