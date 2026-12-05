@@ -7,7 +7,13 @@ import {
   StyleSheet,
   ScrollView,
   KeyboardAvoidingView,
+  Modal,
+  FlatList,
+  Alert,
+  Linking,
+  ActivityIndicator,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -15,7 +21,7 @@ import { AppHeader } from '../../../src/components/AppHeader';
 import { useAdminStore } from '../../../src/store/adminStore';
 import { Colors, Shadows } from '../../../src/theme/colors';
 import { OrderStatus } from '../../../src/types/models';
-import { summarizeCoverage } from '../../../src/utils/pdfUpload';
+import { formatFileSize, summarizeCoverage } from '../../../src/utils/pdfUpload';
 
 const STATUS_CHOICES: OrderStatus[] = [
   'Available',
@@ -58,17 +64,15 @@ function getInitials(name?: string): string {
 export default function AdminOrderDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const getOrderById = useAdminStore(state => state.getOrderById);
   const vendors = useAdminStore(state => state.vendors);
+  const admins = useAdminStore(state => state.admins);
   const canManageOrders = useAdminStore(state => state.canManageOrders);
   const updateOrder = useAdminStore(state => state.updateOrder);
   const updateOrderStatus = useAdminStore(state => state.updateOrderStatus);
   const assignOrderVendor = useAdminStore(state => state.assignOrderVendor);
-  const issueOrderDelayPenalty = useAdminStore(
-    state => state.issueOrderDelayPenalty
-  );
-  const settleOrderPayout = useAdminStore(state => state.settleOrderPayout);
 
   const bookingId = Array.isArray(id) ? id[0] : id || '';
   const order = getOrderById(bookingId);
@@ -83,8 +87,11 @@ export default function AdminOrderDetailsScreen() {
     order?.cancellation_reason || ''
   );
   const [cancelError, setCancelError] = useState<string | null>(null);
+  const [updatingStatus, setUpdatingStatus] = useState<OrderStatus | null>(null);
   const [vendorSearch, setVendorSearch] = useState('');
-  const [vendorListOpen, setVendorListOpen] = useState(false);
+  const [vendorModalOpen, setVendorModalOpen] = useState(false);
+  const [supervisorSearch, setSupervisorSearch] = useState('');
+  const [supervisorModalOpen, setSupervisorModalOpen] = useState(false);
 
   if (!order) {
     return (
@@ -135,7 +142,22 @@ export default function AdminOrderDetailsScreen() {
     showToast(`Order assigned to ${vName}`);
   };
 
+  const handleSelectSupervisor = async (supervisorName: string | null) => {
+    setSupervisorDraft(supervisorName || '');
+    await assignOrderVendor(
+      order.booking_id,
+      order.vendor_id,
+      supervisorName
+    );
+    showToast(
+      supervisorName
+        ? `Supervisor assigned: ${supervisorName}`
+        : 'Supervisor unassigned'
+    );
+  };
+
   const handleStatusChange = async (nextStatus: OrderStatus) => {
+    if (updatingStatus) return;
     if (nextStatus === 'Cancelled') {
       setCancelError(null);
       setShowCancelBox(true);
@@ -143,23 +165,48 @@ export default function AdminOrderDetailsScreen() {
     }
     setShowCancelBox(false);
     setCancelError(null);
-    await updateOrderStatus(order.booking_id, nextStatus);
-    showToast(`Order status updated to ${nextStatus}`);
+    setUpdatingStatus(nextStatus);
+    try {
+      await updateOrderStatus(order.booking_id, nextStatus);
+      showToast(`Order status updated to ${nextStatus}`);
+    } finally {
+      setUpdatingStatus(null);
+    }
   };
 
   const handleConfirmCancel = async () => {
+    if (updatingStatus) return;
     if (!cancelReason.trim()) {
       setCancelError('Please enter or select a cancellation reason.');
       return;
     }
     setCancelError(null);
-    await updateOrder(order.booking_id, {
-      status: 'Cancelled',
-      cancellation_reason: cancelReason.trim(),
-    });
-    setShowCancelBox(false);
-    showToast('Order marked as Cancelled.');
+    setUpdatingStatus('Cancelled');
+    try {
+      await updateOrder(order.booking_id, {
+        status: 'Cancelled',
+        cancellation_reason: cancelReason.trim(),
+      });
+      setShowCancelBox(false);
+      showToast('Order marked as Cancelled.');
+    } finally {
+      setUpdatingStatus(null);
+    }
   };
+
+  const supervisorAdmins = admins.filter(
+    a => a.active && a.role === 'Supervisor'
+  );
+  const matchingSupervisors = supervisorAdmins.filter(a => {
+    const q = supervisorSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      a.name.toLowerCase().includes(q) ||
+      a.admin_id.toLowerCase().includes(q) ||
+      (a.mobile && a.mobile.toLowerCase().includes(q)) ||
+      (a.email && a.email.toLowerCase().includes(q))
+    );
+  });
 
   const matchingVendors = vendors.filter(v => {
     const q = vendorSearch.trim().toLowerCase();
@@ -178,20 +225,6 @@ export default function AdminOrderDetailsScreen() {
       covCities.some(c => c.toLowerCase().includes(q))
     );
   });
-
-  const handleIssuePenalty = async () => {
-    const txn = await issueOrderDelayPenalty(order.booking_id);
-    showToast(
-      `Issued ₹500 Delay Penalty (${txn.txn_id}). Balance: ₹${txn.closing_balance}`
-    );
-  };
-
-  const handleSettlePayout = async () => {
-    const txn = await settleOrderPayout(order.booking_id);
-    showToast(
-      `Settled Partner Payout +₹${order.vendor_payout} (${txn.txn_id}).`
-    );
-  };
 
   const isTransport = order.order_type === 'Transport';
   const serviceName = isTransport ? 'Transportation' : 'Packers and Movers';
@@ -600,37 +633,87 @@ export default function AdminOrderDetailsScreen() {
         )}
 
         {/* ============================================================ */}
-        {/* 3B. INVENTORY ITEMS (PACKERS & MOVERS OR IF PRESENT)         */}
+        {/* 3B. INVENTORY PDF & ITEMS (PACKERS & MOVERS OR IF PRESENT)   */}
         {/* ============================================================ */}
-        {(!isTransport || inventoryList.length > 0) && (
+        {(!isTransport ||
+          inventoryList.length > 0 ||
+          Boolean(order.inventory_pdf_url) ||
+          Boolean(order.survey_file_name)) && (
           <View style={styles.card}>
             <View style={styles.rowBetween}>
               <View style={styles.cardHeader}>
                 <View style={styles.cardIconCircle}>
                   <MaterialCommunityIcons
-                    name="cube-outline"
-                    size={14}
+                    name="file-pdf-box"
+                    size={15}
                     color={Colors.brandBlue}
                   />
                 </View>
-                <Text style={styles.cardHeaderTitle}>Inventory Items</Text>
+                <Text style={styles.cardHeaderTitle}>Inventory List</Text>
               </View>
-              <View style={styles.cftPill}>
-                <Text style={styles.cftPillText}>
-                  {order.total_volume_cft || 0} CFT
-                </Text>
-              </View>
+              {(order.total_volume_cft || 0) > 0 && (
+                <View style={styles.cftPill}>
+                  <Text style={styles.cftPillText}>
+                    {order.total_volume_cft} CFT
+                  </Text>
+                </View>
+              )}
             </View>
 
-            {!!order.survey_file_name && (
-              <View style={styles.infoRow}>
-                <Text style={styles.infoLabel}>Survey Sheet</Text>
-                <Text style={styles.infoValue}>{order.survey_file_name}</Text>
+            {(Boolean(order.inventory_pdf_url) || Boolean(order.survey_file_name)) && (
+              <View style={styles.inventoryPdfCard}>
+                <View style={styles.inventoryPdfIconBox}>
+                  <MaterialCommunityIcons
+                    name="file-pdf-box"
+                    size={24}
+                    color="#DC2626"
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.inventoryPdfName} numberOfLines={2}>
+                    {order.survey_file_name || 'Inventory_List.pdf'}
+                  </Text>
+                  <Text style={styles.inventoryPdfMeta}>
+                    {order.inventory_pdf_size
+                      ? `${formatFileSize(order.inventory_pdf_size)} · `
+                      : ''}
+                    {order.inventory_pdf_url
+                      ? 'Stored in Google Drive'
+                      : 'Drive link unavailable'}
+                  </Text>
+                </View>
+                {Boolean(order.inventory_pdf_url) && (
+                  <TouchableOpacity
+                    style={styles.viewPdfBtn}
+                    onPress={async () => {
+                      try {
+                        await Linking.openURL(order.inventory_pdf_url!);
+                      } catch {
+                        Alert.alert(
+                          'Cannot Open PDF',
+                          'Unable to open the Google Drive PDF link.'
+                        );
+                      }
+                    }}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons
+                      name="eye-outline"
+                      size={14}
+                      color="#FFFFFF"
+                    />
+                    <Text style={styles.viewPdfBtnText}>View PDF</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             )}
 
-            {inventoryList.length === 0 ? (
-              <Text style={styles.emptyNote}>No inventory items listed.</Text>
+            {inventoryList.length === 0 &&
+            !order.inventory_pdf_url &&
+            !order.survey_file_name ? (
+              <Text style={styles.emptyNote}>
+                No inventory PDF or items listed.
+              </Text>
             ) : (
               inventoryList.map((item, idx) => (
                 <View
@@ -740,9 +823,9 @@ export default function AdminOrderDetailsScreen() {
             </View>
           )}
 
-          {!isTransport && addonServices.length > 0 && (
+          {addonServices.length > 0 && (
             <View style={{ paddingVertical: 10 }}>
-              <Text style={styles.subFieldLabel}>ADD-ON SERVICES</Text>
+              <Text style={styles.subFieldLabel}>ADDONS</Text>
               <View style={styles.chipWrap}>
                 {addonServices.map((addon, idx) => (
                   <View key={`${addon}-${idx}`} style={styles.packingBadge}>
@@ -771,7 +854,7 @@ export default function AdminOrderDetailsScreen() {
             </View>
           )}
 
-          {!isTransport && addonCharges > 0 && (
+          {addonCharges > 0 && (
             <View style={styles.infoRow}>
               <Text style={styles.infoLabel}>Add-on Charges</Text>
               <Text style={styles.infoValue}>
@@ -780,37 +863,10 @@ export default function AdminOrderDetailsScreen() {
             </View>
           )}
 
-          {!isTransport && transportCharges > 0 && (
-            <View style={styles.infoRow}>
-              <Text style={styles.infoLabel}>Transportation Charges</Text>
-              <Text style={styles.infoValue}>
-                ₹{transportCharges.toLocaleString('en-IN')}
-              </Text>
-            </View>
-          )}
-
-          {order.quoted_amount > 0 && (
-            <View style={styles.infoRow}>
-              <Text style={styles.infoLabel}>Quoted Amount</Text>
-              <Text style={styles.infoValue}>
-                ₹{order.quoted_amount.toLocaleString('en-IN')}
-              </Text>
-            </View>
-          )}
-
-          {order.amount_to_collect > 0 && (
-            <View style={[styles.infoRow, { borderBottomWidth: 0 }]}>
-              <Text style={styles.infoLabel}>Amount to Collect</Text>
-              <Text style={styles.infoValue}>
-                ₹{order.amount_to_collect.toLocaleString('en-IN')}
-              </Text>
-            </View>
-          )}
-
           <View style={styles.totalChargeBox}>
             <View>
               <Text style={styles.totalChargeLabel}>
-                {isTransport ? 'Total Fare' : 'Total Vendor Charges'}
+                {isTransport ? 'Total Fare' : 'Amount to Collect'}
               </Text>
               {isTransport && distanceKm > 0 && ratePerKm > 0 && (
                 <Text style={styles.totalChargeFormula}>
@@ -842,7 +898,17 @@ export default function AdminOrderDetailsScreen() {
               </Text>
             </View>
 
-            <Text style={styles.subFieldLabel}>ORDER STATUS</Text>
+            <View style={styles.rowBetween}>
+              <Text style={styles.subFieldLabel}>ORDER STATUS</Text>
+              {updatingStatus && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: 6 }}>
+                  <ActivityIndicator size="small" color={Colors.brandBlue} />
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: Colors.brandBlue }}>
+                    Updating...
+                  </Text>
+                </View>
+              )}
+            </View>
             <View style={styles.chipWrap}>
               {STATUS_CHOICES.map(st => {
                 const active =
@@ -850,6 +916,7 @@ export default function AdminOrderDetailsScreen() {
                     ? order.status === 'Cancelled' || showCancelBox
                     : order.status === st && !showCancelBox;
                 const isCancelChip = st === 'Cancelled';
+                const isThisLoading = updatingStatus === st;
                 return (
                   <TouchableOpacity
                     key={st}
@@ -859,20 +926,29 @@ export default function AdminOrderDetailsScreen() {
                         (isCancelChip
                           ? styles.chipCancelActive
                           : styles.chipActive),
+                      updatingStatus !== null && !isThisLoading && { opacity: 0.6 },
                     ]}
                     onPress={() => handleStatusChange(st)}
+                    disabled={updatingStatus !== null}
                   >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        active &&
-                          (isCancelChip
-                            ? styles.chipCancelTextActive
-                            : styles.chipTextActive),
-                      ]}
-                    >
-                      {st}
-                    </Text>
+                    {isThisLoading ? (
+                      <ActivityIndicator
+                        size="small"
+                        color={active ? '#FFFFFF' : Colors.brandBlue}
+                      />
+                    ) : (
+                      <Text
+                        style={[
+                          styles.chipText,
+                          active &&
+                            (isCancelChip
+                              ? styles.chipCancelTextActive
+                              : styles.chipTextActive),
+                        ]}
+                      >
+                        {st}
+                      </Text>
+                    )}
                   </TouchableOpacity>
                 );
               })}
@@ -959,12 +1035,22 @@ export default function AdminOrderDetailsScreen() {
                     <Text style={styles.cancelDismissText}>Back</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={styles.confirmCancelBtn}
+                    style={[
+                      styles.confirmCancelBtn,
+                      updatingStatus === 'Cancelled' && { opacity: 0.75 },
+                    ]}
                     onPress={handleConfirmCancel}
+                    disabled={updatingStatus !== null}
                   >
-                    <Ionicons name="close-circle" size={15} color="#FFFFFF" />
+                    {updatingStatus === 'Cancelled' ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Ionicons name="close-circle" size={15} color="#FFFFFF" />
+                    )}
                     <Text style={styles.confirmCancelText}>
-                      Confirm Cancel Order
+                      {updatingStatus === 'Cancelled'
+                        ? 'Cancelling...'
+                        : 'Confirm Cancel Order'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1006,169 +1092,357 @@ export default function AdminOrderDetailsScreen() {
               )}
             </View>
 
-            <TextInput
-              style={styles.supervisorInput}
-              value={supervisorDraft}
-              onChangeText={setSupervisorDraft}
-              placeholder="Supervisor name (optional)"
-              placeholderTextColor={Colors.textMuted}
-            />
+            <Text style={[styles.subFieldLabel, { marginTop: 12 }]}>
+              SUPERVISOR
+            </Text>
+            <TouchableOpacity
+              style={styles.vendorSearchTrigger}
+              onPress={() => setSupervisorModalOpen(true)}
+              activeOpacity={0.75}
+            >
+              <Ionicons
+                name="person-outline"
+                size={16}
+                color={Colors.brandBlue}
+              />
+              <Text
+                style={[
+                  styles.vendorSearchTriggerText,
+                  !supervisorDraft && { color: Colors.textMuted },
+                ]}
+                numberOfLines={1}
+              >
+                {supervisorDraft || 'Select Supervisor (optional)...'}
+              </Text>
+              {supervisorDraft ? (
+                <TouchableOpacity
+                  onPress={() => handleSelectSupervisor(null)}
+                  hitSlop={8}
+                >
+                  <Ionicons
+                    name="close-circle"
+                    size={17}
+                    color={Colors.textMuted}
+                  />
+                </TouchableOpacity>
+              ) : (
+                <Ionicons
+                  name="chevron-down"
+                  size={16}
+                  color={Colors.textMuted}
+                />
+              )}
+            </TouchableOpacity>
 
-            {/* Search & Select Vendor */}
-            <View style={styles.vendorSearchBox}>
+            {/* Search & Select Vendor (Modal Trigger) */}
+            <TouchableOpacity
+              style={styles.vendorSearchTrigger}
+              onPress={() => setVendorModalOpen(true)}
+              activeOpacity={0.75}
+            >
+              <Ionicons
+                name="search-outline"
+                size={16}
+                color={Colors.brandBlue}
+              />
+              <Text style={styles.vendorSearchTriggerText}>
+                {assignedVendor
+                  ? 'Change / Search Vendor...'
+                  : 'Search and select vendor...'}
+              </Text>
+              <Ionicons
+                name="chevron-forward"
+                size={16}
+                color={Colors.textMuted}
+              />
+            </TouchableOpacity>
+          </View>
+        )}
+      </ScrollView>
+
+      {/* Vendor Search & Select Modal */}
+      <Modal
+        visible={vendorModalOpen}
+        animationType="slide"
+        transparent
+        statusBarTranslucent
+        onRequestClose={() => {
+          setVendorSearch('');
+          setVendorModalOpen(false);
+        }}
+      >
+        <KeyboardAvoidingView behavior="padding" style={styles.modalOverlay}>
+          <View
+            style={[
+              styles.modalSheet,
+              { paddingBottom: Math.max(insets.bottom, 16) + 8 },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <View style={styles.modalTitleRow}>
+                <View style={styles.modalIconBadge}>
+                  <Ionicons
+                    name="business"
+                    size={18}
+                    color={Colors.brandBlue}
+                  />
+                </View>
+                <View>
+                  <Text style={styles.modalTitle}>Assign Vendor</Text>
+                  <Text style={styles.modalSubtitle}>
+                    Search by vendor name, ID, mobile, or city
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  setVendorSearch('');
+                  setVendorModalOpen(false);
+                }}
+                style={styles.modalCloseBtn}
+              >
+                <Ionicons name="close" size={22} color={Colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.modalSearchBox}>
               <Ionicons
                 name="search-outline"
                 size={16}
                 color={Colors.textMuted}
               />
               <TextInput
-                style={styles.vendorSearchInput}
+                style={styles.modalSearchInput}
                 value={vendorSearch}
-                onFocus={() => setVendorListOpen(true)}
-                onChangeText={text => {
-                  setVendorSearch(text);
-                  setVendorListOpen(true);
-                }}
-                placeholder="Search and select vendor..."
+                onChangeText={setVendorSearch}
+                placeholder="Search vendor..."
                 placeholderTextColor={Colors.textMuted}
+                autoCorrect={false}
               />
-              {vendorSearch.length > 0 ? (
-                <TouchableOpacity
-                  onPress={() => {
-                    setVendorSearch('');
-                    setVendorListOpen(false);
-                  }}
-                >
+              {vendorSearch.length > 0 && (
+                <TouchableOpacity onPress={() => setVendorSearch('')}>
                   <Ionicons
                     name="close-circle"
-                    size={16}
-                    color={Colors.textMuted}
-                  />
-                </TouchableOpacity>
-              ) : (
-                <TouchableOpacity
-                  onPress={() => setVendorListOpen(prev => !prev)}
-                >
-                  <Ionicons
-                    name={vendorListOpen ? 'chevron-up' : 'chevron-down'}
-                    size={16}
+                    size={17}
                     color={Colors.textMuted}
                   />
                 </TouchableOpacity>
               )}
             </View>
 
-            {vendorListOpen && (
-              <View style={styles.vendorDropdownList}>
-                {matchingVendors.length === 0 ? (
-                  <Text style={styles.emptyVendorText}>
-                    No vendors match "{vendorSearch}".
-                  </Text>
-                ) : (
-                  matchingVendors.map(v => {
-                    const isSelected = order.vendor_id === v.vendor_id;
-                    const cov = summarizeCoverage(
-                      v.service_coverage,
-                      v.operating_locations
-                    );
-                    return (
-                      <TouchableOpacity
-                        key={v.vendor_id}
-                        style={[
-                          styles.vendorOptionRow,
-                          isSelected && styles.vendorOptionRowActive,
-                        ]}
-                        onPress={() => {
-                          handleAssignPartner(v.vendor_id);
-                          setVendorSearch('');
-                          setVendorListOpen(false);
+            <FlatList
+              data={matchingVendors}
+              keyExtractor={item => item.vendor_id}
+              keyboardShouldPersistTaps="handled"
+              style={styles.modalList}
+              contentContainerStyle={styles.modalListContent}
+              ListEmptyComponent={
+                <Text style={styles.emptyVendorText}>
+                  No vendors match "{vendorSearch}".
+                </Text>
+              }
+              renderItem={({ item: v }) => {
+                const isSelected = order.vendor_id === v.vendor_id;
+                const cov = summarizeCoverage(
+                  v.service_coverage,
+                  v.operating_locations
+                );
+                return (
+                  <TouchableOpacity
+                    style={[
+                      styles.vendorOptionRow,
+                      isSelected && styles.vendorOptionRowActive,
+                    ]}
+                    onPress={() => {
+                      handleAssignPartner(v.vendor_id);
+                      setVendorSearch('');
+                      setVendorModalOpen(false);
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
                         }}
                       >
-                        <View style={{ flex: 1 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                            <Text style={styles.vendorOptionName}>
-                              {v.trade_name || v.name}
-                            </Text>
-                            <View
-                              style={{
-                                paddingHorizontal: 7,
-                                paddingVertical: 2,
-                                borderRadius: 999,
-                                backgroundColor: v.active
-                                  ? Colors.emeraldLight
-                                  : Colors.roseLight,
-                              }}
-                            >
-                              <Text
-                                style={{
-                                  fontSize: 9,
-                                  fontWeight: '800',
-                                  color: v.active
-                                    ? Colors.emeraldDark
-                                    : Colors.roseDark,
-                                }}
-                              >
-                                {v.active ? 'Active' : 'Locked'}
-                              </Text>
-                            </View>
-                          </View>
-                          <Text style={styles.vendorOptionMeta}>
-                            {v.vendor_id}
-                            {v.mobile ? ` · ${v.mobile}` : ''}
-                          </Text>
+                        <Text style={styles.vendorOptionName}>
+                          {v.trade_name || v.name}
+                        </Text>
+                        <View
+                          style={{
+                            paddingHorizontal: 7,
+                            paddingVertical: 2,
+                            borderRadius: 999,
+                            backgroundColor: v.active
+                              ? Colors.emeraldLight
+                              : Colors.roseLight,
+                          }}
+                        >
                           <Text
-                            style={[
-                              styles.vendorOptionMeta,
-                              { color: Colors.brandBlue, marginTop: 2 },
-                            ]}
-                            numberOfLines={1}
+                            style={{
+                              fontSize: 9,
+                              fontWeight: '800',
+                              color: v.active
+                                ? Colors.emeraldDark
+                                : Colors.roseDark,
+                            }}
                           >
-                            {cov.shortLine}
+                            {v.active ? 'Active' : 'Locked'}
                           </Text>
                         </View>
-                        {isSelected && (
-                          <Ionicons
-                            name="checkmark-circle"
-                            size={18}
-                            color={Colors.brandBlue}
-                          />
-                        )}
-                      </TouchableOpacity>
-                    );
-                  })
-                )}
-              </View>
-            )}
-
-            {assignedVendor && (
-              <View style={styles.financeActionRow}>
-                <TouchableOpacity
-                  style={styles.payoutBtn}
-                  onPress={handleSettlePayout}
-                >
-                  <Ionicons
-                    name="wallet-outline"
-                    size={15}
-                    color={Colors.emeraldDark}
-                  />
-                  <Text style={styles.payoutBtnText}>Settle Payout</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.penaltyBtn}
-                  onPress={handleIssuePenalty}
-                >
-                  <Ionicons
-                    name="alert-circle-outline"
-                    size={15}
-                    color={Colors.roseDark}
-                  />
-                  <Text style={styles.penaltyBtnText}>Delay Penalty</Text>
-                </TouchableOpacity>
-              </View>
-            )}
+                      </View>
+                      <Text style={styles.vendorOptionMeta}>
+                        {v.vendor_id}
+                        {v.mobile ? ` · ${v.mobile}` : ''}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.vendorOptionMeta,
+                          { color: Colors.brandBlue, marginTop: 2 },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {cov.shortLine}
+                      </Text>
+                    </View>
+                    {isSelected && (
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={18}
+                        color={Colors.brandBlue}
+                      />
+                    )}
+                  </TouchableOpacity>
+                );
+              }}
+            />
           </View>
-        )}
-      </ScrollView>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Supervisor Search & Select Modal */}
+      <Modal
+        visible={supervisorModalOpen}
+        animationType="slide"
+        transparent
+        statusBarTranslucent
+        onRequestClose={() => {
+          setSupervisorSearch('');
+          setSupervisorModalOpen(false);
+        }}
+      >
+        <KeyboardAvoidingView behavior="padding" style={styles.modalOverlay}>
+          <View
+            style={[
+              styles.modalSheet,
+              { paddingBottom: Math.max(insets.bottom, 16) + 8 },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <View style={styles.modalTitleRow}>
+                <View style={styles.modalIconBadge}>
+                  <Ionicons
+                    name="person"
+                    size={18}
+                    color={Colors.brandBlue}
+                  />
+                </View>
+                <View>
+                  <Text style={styles.modalTitle}>Select Supervisor</Text>
+                  <Text style={styles.modalSubtitle}>
+                    Admins with role Supervisor ({supervisorAdmins.length})
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  setSupervisorSearch('');
+                  setSupervisorModalOpen(false);
+                }}
+                style={styles.modalCloseBtn}
+              >
+                <Ionicons name="close" size={22} color={Colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.modalSearchBox}>
+              <Ionicons
+                name="search-outline"
+                size={16}
+                color={Colors.textMuted}
+              />
+              <TextInput
+                style={styles.modalSearchInput}
+                value={supervisorSearch}
+                onChangeText={setSupervisorSearch}
+                placeholder="Search supervisor by name, ID, mobile..."
+                placeholderTextColor={Colors.textMuted}
+                autoCorrect={false}
+              />
+              {supervisorSearch.length > 0 && (
+                <TouchableOpacity onPress={() => setSupervisorSearch('')}>
+                  <Ionicons
+                    name="close-circle"
+                    size={17}
+                    color={Colors.textMuted}
+                  />
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <FlatList
+              data={matchingSupervisors}
+              keyExtractor={item => item.admin_id}
+              keyboardShouldPersistTaps="handled"
+              style={styles.modalList}
+              contentContainerStyle={styles.modalListContent}
+              ListEmptyComponent={
+                <Text style={styles.emptyVendorText}>
+                  {supervisorAdmins.length === 0
+                    ? 'No active admins with role "Supervisor" found. Add one in Account → Admin Users.'
+                    : `No supervisors match "${supervisorSearch}".`}
+                </Text>
+              }
+              renderItem={({ item: adm }) => {
+                const isSelected =
+                  supervisorDraft.trim().toLowerCase() ===
+                  adm.name.trim().toLowerCase();
+                return (
+                  <TouchableOpacity
+                    style={[
+                      styles.vendorOptionRow,
+                      isSelected && styles.vendorOptionRowActive,
+                    ]}
+                    onPress={() => {
+                      handleSelectSupervisor(adm.name);
+                      setSupervisorSearch('');
+                      setSupervisorModalOpen(false);
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.vendorOptionName}>{adm.name}</Text>
+                      <Text style={styles.vendorOptionMeta}>
+                        {adm.admin_id}
+                        {adm.mobile ? ` · ${adm.mobile}` : ''}
+                        {adm.email ? ` · ${adm.email}` : ''}
+                      </Text>
+                    </View>
+                    {isSelected && (
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={19}
+                        color={Colors.brandBlue}
+                      />
+                    )}
+                  </TouchableOpacity>
+                );
+              }}
+            />
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -1531,6 +1805,50 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFFFFF',
   },
+  inventoryPdfCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.brandBlueSoft,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 8,
+  },
+  inventoryPdfIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inventoryPdfName: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: Colors.navyDeep,
+  },
+  inventoryPdfMeta: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.textSecondary,
+    marginTop: 2,
+  },
+  viewPdfBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.brandBlue,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  viewPdfBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
   qtyChip: {
     backgroundColor: Colors.brandBlueLight,
     paddingHorizontal: 9,
@@ -1756,7 +2074,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFFFFF',
   },
-  vendorSearchBox: {
+  vendorSearchTrigger: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -1765,20 +2083,86 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     borderRadius: 10,
     paddingHorizontal: 12,
+    height: 44,
+  },
+  vendorSearchTriggerText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.textSecondary,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.52)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: Colors.surface,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    maxHeight: '85%',
+    paddingTop: 16,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderSubtle,
+  },
+  modalTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  modalIconBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: Colors.brandBlueLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: Colors.navyDeep,
+  },
+  modalSubtitle: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    marginTop: 1,
+  },
+  modalCloseBtn: {
+    padding: 4,
+  },
+  modalSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 18,
+    marginTop: 12,
+    marginBottom: 8,
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
     height: 42,
   },
-  vendorSearchInput: {
+  modalSearchInput: {
     flex: 1,
     fontSize: 13,
     color: Colors.textPrimary,
   },
-  vendorDropdownList: {
-    marginTop: 6,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    borderRadius: 10,
-    backgroundColor: Colors.surface,
-    overflow: 'hidden',
+  modalList: {
+    maxHeight: 420,
+  },
+  modalListContent: {
+    paddingHorizontal: 18,
+    paddingBottom: 12,
   },
   vendorOptionRow: {
     flexDirection: 'row',
@@ -1807,45 +2191,6 @@ const styles = StyleSheet.create({
     color: Colors.textMuted,
     textAlign: 'center',
     paddingVertical: 12,
-  },
-  financeActionRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 14,
-  },
-  payoutBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 10,
-    borderRadius: 10,
-    backgroundColor: Colors.emeraldLight,
-    borderWidth: 1,
-    borderColor: Colors.emerald,
-  },
-  payoutBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: Colors.emeraldDark,
-  },
-  penaltyBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 10,
-    borderRadius: 10,
-    backgroundColor: Colors.roseLight,
-    borderWidth: 1,
-    borderColor: Colors.rose,
-  },
-  penaltyBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: Colors.roseDark,
   },
   rowBetween: {
     flexDirection: 'row',

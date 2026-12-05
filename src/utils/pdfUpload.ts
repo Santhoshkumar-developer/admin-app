@@ -21,8 +21,9 @@ export function extractDriveFolderId(rawInput: string): string {
   return trimmed;
 }
 
-export function validateAgreementPdf(
-  asset: DocumentPicker.DocumentPickerAsset
+export function validatePdfFile(
+  asset: DocumentPicker.DocumentPickerAsset,
+  label = 'PDF'
 ): { valid: boolean; error?: string } {
   const name = (asset.name || '').toLowerCase();
   const mime = (asset.mimeType || '').toLowerCase();
@@ -32,7 +33,7 @@ export function validateAgreementPdf(
   if (!isPdfMime && !isPdfExt) {
     return {
       valid: false,
-      error: 'Only PDF (.pdf) agreement files are allowed. Please select a valid PDF document.',
+      error: `Only PDF (.pdf) ${label} files are allowed. Please select a valid PDF document.`,
     };
   }
 
@@ -44,6 +45,12 @@ export function validateAgreementPdf(
   }
 
   return { valid: true };
+}
+
+export function validateAgreementPdf(
+  asset: DocumentPicker.DocumentPickerAsset
+): { valid: boolean; error?: string } {
+  return validatePdfFile(asset, 'agreement');
 }
 
 export async function readPickedAssetAsBase64(
@@ -61,13 +68,13 @@ export async function readPickedAssetAsBase64(
   try {
     const fsFile = new File(asset.uri);
     const b64 = await fsFile.base64();
-    if (b64) return b64;
+    if (b64) return b64.replace(/^data:[^;]+;base64,/, '');
   } catch {
     // Fallback to fetch + FileReader for web/blob URIs
   }
   const resp = await fetch(asset.uri);
   const blob = await resp.blob();
-  return await new Promise<string>((resolve, reject) => {
+  const base64Result = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onloadend = () => {
       const result = String(reader.result || '');
@@ -76,6 +83,10 @@ export async function readPickedAssetAsBase64(
     reader.onerror = () => reject(new Error('Failed to read PDF file.'));
     reader.readAsDataURL(blob);
   });
+  if (!base64Result) {
+    throw new Error('Selected PDF file could not be read.');
+  }
+  return base64Result;
 }
 
 export function deriveAgreementStatus(vendor: VendorProfile): AgreementStatus {
@@ -133,7 +144,6 @@ export function getDefaultServiceCoverage(
   return {
     intra_city_enabled: true,
     intra_city_cities: [...cities],
-    intra_city_radius_km: 30,
     inter_city_enabled: false,
     inter_city_pickup_cities: [...cities],
     inter_city_delivery_cities: [],
@@ -147,14 +157,13 @@ export function validateServiceCoverage(
   if (!coverage.intra_city_enabled && !coverage.inter_city_enabled) {
     return {
       valid: false,
-      error:
-        'Please enable at least Intra-City or Inter-City service coverage.',
+      error: 'Please enable City Coverage and select at least one city.',
     };
   }
   if (coverage.intra_city_enabled && coverage.intra_city_cities.length === 0) {
     return {
       valid: false,
-      error: 'Select at least one city for Intra-City local coverage.',
+      error: 'Select at least one city for City Coverage.',
     };
   }
   if (coverage.inter_city_enabled) {
@@ -191,7 +200,7 @@ export function summarizeCoverage(coverage?: VendorServiceCoverage, fallbackLoca
           cov.intra_city_cities.length > 3
             ? ` +${cov.intra_city_cities.length - 3}`
             : ''
-        }${cov.intra_city_radius_km ? ` (${cov.intra_city_radius_km} km)` : ''}`
+        }`
       : 'Enabled (No cities)'
     : 'Not Offered';
 

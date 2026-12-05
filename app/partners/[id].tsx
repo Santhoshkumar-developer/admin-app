@@ -77,7 +77,7 @@ const SERVICE_OPTIONS = [
 const SUSPEND_REASONS = [
   'Pending Signed Agreement',
   'Documents Expired',
-  'Wallet / Payment Hold',
+  'Payment / Compliance Hold',
   'Policy / SLA Violation',
 ];
 
@@ -92,7 +92,6 @@ export default function PartnerDetailScreen() {
 
   const vendors = useAdminStore(state => state.vendors);
   const orders = useAdminStore(state => state.orders);
-  const transactions = useAdminStore(state => state.transactions);
   const vehicles = useAdminStore(state => state.vehicles);
   const canManagePartners = useAdminStore(state => state.canManagePartners);
   const updatePartnerProfile = useAdminStore(
@@ -103,9 +102,6 @@ export default function PartnerDetailScreen() {
   );
   const approvePartner = useAdminStore(state => state.approvePartner);
   const rejectPartner = useAdminStore(state => state.rejectPartner);
-  const requestPartnerCorrections = useAdminStore(
-    state => state.requestPartnerCorrections
-  );
   const setPartnerLoginAccess = useAdminStore(
     state => state.setPartnerLoginAccess
   );
@@ -174,12 +170,24 @@ export default function PartnerDetailScreen() {
   );
   const [savingCoverage, setSavingCoverage] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
-
-  // Approval / Correction / Rejection / Suspend states
-  const [showCorrectionInput, setShowCorrectionInput] = useState(false);
-  const [correctionNote, setCorrectionNote] = useState(
-    vendor?.correction_remarks || ''
+  const [profileErrors, setProfileErrors] = useState<Record<string, string>>(
+    {}
   );
+  const [profileSubmitError, setProfileSubmitError] = useState<string | null>(
+    null
+  );
+
+  const clearProfileError = (field: string) => {
+    setProfileErrors(prev => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (profileSubmitError) setProfileSubmitError(null);
+  };
+
+  // Approval / Rejection / Suspend states
   const [showRejectInput, setShowRejectInput] = useState(false);
   const [rejectReason, setRejectReason] = useState(vendor?.admin_notes || '');
   const [showSuspendBox, setShowSuspendBox] = useState(false);
@@ -191,7 +199,7 @@ export default function PartnerDetailScreen() {
     vendor?.mobile || ''
   );
   const [actionLoading, setActionLoading] = useState<
-    'approve' | 'correct' | 'reject' | 'login' | 'revoke' | null
+    'approve' | 'reject' | 'login' | 'revoke' | null
   >(null);
 
   // PDF Agreement state
@@ -268,9 +276,6 @@ export default function PartnerDetailScreen() {
   }
 
   const partnerOrders = orders.filter(o => o.vendor_id === vendor.vendor_id);
-  const partnerTxns = transactions.filter(
-    t => t.vendor_id === vendor.vendor_id
-  );
   const status: OnboardingStatus =
     vendor.onboarding_status ||
     (vendor.active ? 'Approved' : 'Pending Verification');
@@ -401,22 +406,6 @@ export default function PartnerDetailScreen() {
     });
   };
 
-  const handleRequestCorrections = async () => {
-    if (actionLoading) return;
-    if (!correctionNote.trim()) {
-      showToast('Please enter correction remarks for the partner.');
-      return;
-    }
-    setActionLoading('correct');
-    try {
-      await requestPartnerCorrections(vendor.vendor_id, correctionNote.trim());
-      setShowCorrectionInput(false);
-      showToast('Correction request saved. Vendor login access held.');
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
   const handleRejectPartner = async () => {
     if (actionLoading) return;
     if (!rejectReason.trim()) {
@@ -523,13 +512,71 @@ export default function PartnerDetailScreen() {
       await updatePartnerProfile(vendor.vendor_id, {
         service_coverage: coverageDraft,
       });
-      showToast('Intra-City & Inter-City coverage saved and synced!');
+      showToast('City coverage saved and synced!');
     } finally {
       setSavingCoverage(false);
     }
   };
 
   const handleSaveProfile = async () => {
+    if (savingProfile) return;
+    setProfileSubmitError(null);
+
+    const nextErrors: Record<string, string> = {};
+    if (!tradeName.trim()) {
+      nextErrors.tradeName = 'Please enter Company / Trade Name.';
+    }
+    if (!ownerName.trim()) {
+      nextErrors.ownerName = 'Please enter Owner / Contact Name.';
+    }
+
+    const trimmedEmail = email.trim();
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      nextErrors.email = 'Please enter a valid email address.';
+    }
+
+    const cleanAlt = alternateMobile.replace(/\D/g, '');
+    if (cleanAlt.length > 0 && cleanAlt.length !== 10) {
+      nextErrors.alternateMobile = 'Alternate phone must be 10 digits.';
+    }
+
+    const cleanGst = gstNumber.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (cleanGst.length > 0 && cleanGst.length !== 15) {
+      nextErrors.gstNumber = 'GSTIN must be 15 alphanumeric characters.';
+    }
+
+    if (!registeredAddress.trim()) {
+      nextErrors.registeredAddress = 'Please enter Registered Business Address.';
+    }
+    if (!baseCity.trim()) {
+      nextErrors.baseCity = 'Please select a Base City.';
+    }
+
+    const cleanPincode = pincode.replace(/\D/g, '');
+    if (cleanPincode.length > 0 && cleanPincode.length !== 6) {
+      nextErrors.pincode = 'Pincode must be 6 digits.';
+    }
+
+    const depReqNum = Number(depositReq);
+    if (depositReq.trim().length > 0 && (isNaN(depReqNum) || depReqNum < 0)) {
+      nextErrors.depositReq = 'Enter a valid deposit target.';
+    }
+
+    const depPaidNum = Number(depositPaid);
+    if (depositPaid.trim().length > 0 && (isNaN(depPaidNum) || depPaidNum < 0)) {
+      nextErrors.depositPaid = 'Enter a valid deposit paid amount.';
+    }
+
+    if (selectedVehicles.length === 0) {
+      nextErrors.selectedVehicles = 'Select at least one vehicle.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setProfileErrors(nextErrors);
+      return;
+    }
+
+    setProfileErrors({});
     setSavingProfile(true);
     try {
       await updatePartnerProfile(vendor.vendor_id, {
@@ -538,24 +585,24 @@ export default function PartnerDetailScreen() {
         legal_name: legalName.trim() || tradeName.trim(),
         trade_name: tradeName.trim(),
         mobile: mobile.replace(/\D/g, ''),
-        alternate_mobile: alternateMobile.replace(/\D/g, '') || undefined,
-        email: email.trim() || undefined,
-        gst_number: gstNumber.trim().toUpperCase() || undefined,
+        alternate_mobile: cleanAlt || undefined,
+        email: trimmedEmail || undefined,
+        gst_number: cleanGst || undefined,
         business_type: businessType,
         registered_address: registeredAddress.trim(),
         base_city: baseCity.trim() || undefined,
         state: stateName.trim() || undefined,
-        pincode: pincode.trim() || undefined,
+        pincode: cleanPincode || undefined,
         tier,
-        security_deposit_required: Number(depositReq) || 30000,
-        security_deposit_paid: Number(depositPaid) || 0,
+        security_deposit_required: depReqNum || 30000,
+        security_deposit_paid: depPaidNum || 0,
         vehicle_types: selectedVehicles,
         crew_capacity: Number(crewCapacity) || 4,
         service_types: selectedServices,
       });
       showToast('Vendor business & fleet profile saved!');
     } catch (err: any) {
-      Alert.alert('Save Failed', err?.message || 'Unable to save profile.');
+      setProfileSubmitError(err?.message || 'Unable to save profile.');
     } finally {
       setSavingProfile(false);
     }
@@ -966,14 +1013,23 @@ export default function PartnerDetailScreen() {
                     <View>
                       <View style={styles.pillDualRow}>
                         <TouchableOpacity
-                          style={styles.secondaryPillBtn}
-                          onPress={() => {
-                            setShowCorrectionInput(prev => !prev);
-                            setShowRejectInput(false);
-                          }}
+                          style={[
+                            styles.secondaryPillBtn,
+                            {
+                              borderColor: Colors.rose,
+                              backgroundColor: Colors.roseLight,
+                            },
+                          ]}
+                          onPress={() => setShowRejectInput(prev => !prev)}
+                          disabled={actionLoading !== null}
                         >
-                          <Text style={styles.secondaryPillText}>
-                            Corrections
+                          <Text
+                            style={[
+                              styles.secondaryPillText,
+                              { color: Colors.roseDark },
+                            ]}
+                          >
+                            Reject
                           </Text>
                         </TouchableOpacity>
 
@@ -1001,46 +1057,6 @@ export default function PartnerDetailScreen() {
                           )}
                         </TouchableOpacity>
                       </View>
-
-                      <TouchableOpacity
-                        style={styles.subtleRejectLink}
-                        onPress={() => {
-                          setShowRejectInput(prev => !prev);
-                          setShowCorrectionInput(false);
-                        }}
-                      >
-                        <Text style={styles.subtleRejectText}>
-                          Reject Onboarding Application
-                        </Text>
-                      </TouchableOpacity>
-
-                      {showCorrectionInput && (
-                        <View style={styles.inlineActionBox}>
-                          <Text style={styles.label}>
-                            CORRECTION REMARKS FOR PARTNER
-                          </Text>
-                          <TextInput
-                            style={[styles.input, { minHeight: 60 }]}
-                            value={correctionNote}
-                            onChangeText={setCorrectionNote}
-                            placeholder="Specify missing agreement or profile corrections..."
-                            placeholderTextColor={Colors.textMuted}
-                            multiline
-                          />
-                          <TouchableOpacity
-                            style={[
-                              styles.primaryPillBtn,
-                              { backgroundColor: Colors.brandOrange, flex: 0 },
-                            ]}
-                            onPress={handleRequestCorrections}
-                            disabled={actionLoading !== null}
-                          >
-                            <Text style={styles.primaryPillText}>
-                              Send Correction Request
-                            </Text>
-                          </TouchableOpacity>
-                        </View>
-                      )}
 
                       {showRejectInput && (
                         <View style={styles.inlineActionBox}>
@@ -1352,7 +1368,7 @@ export default function PartnerDetailScreen() {
                 )}
               </View>
 
-              {/* Related Orders & Wallet Quick Cards */}
+              {/* Related Orders Quick Card */}
               <View style={styles.cleanCard}>
                 <View style={styles.cardTopSplit}>
                   <Text style={styles.accentIdTitle}>
@@ -1381,49 +1397,6 @@ export default function PartnerDetailScreen() {
                       </View>
                       <Text style={styles.relatedVal}>₹{o.vendor_payout}</Text>
                     </TouchableOpacity>
-                  ))
-                )}
-              </View>
-
-              <View style={styles.cleanCard}>
-                <View style={styles.cardTopSplit}>
-                  <Text style={styles.accentIdTitle}>
-                    Wallet Ledger ({partnerTxns.length}) • Bal: ₹
-                    {vendor.wallet_balance}
-                  </Text>
-                  <TouchableOpacity
-                    onPress={() => router.push('/wallet/create-transaction')}
-                  >
-                    <Text style={styles.inlineLink}>+ Post Txn</Text>
-                  </TouchableOpacity>
-                </View>
-                {partnerTxns.length === 0 ? (
-                  <Text style={styles.emptyMutedText}>
-                    No wallet transactions recorded yet.
-                  </Text>
-                ) : (
-                  partnerTxns.slice(0, 3).map(t => (
-                    <View key={t.txn_id} style={styles.relatedRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.relatedTitle}>
-                          {t.reason_code} ({t.txn_id})
-                        </Text>
-                        <Text style={styles.relatedSub}>{t.created_at}</Text>
-                      </View>
-                      <Text
-                        style={[
-                          styles.relatedVal,
-                          {
-                            color:
-                              t.type === 'Debited'
-                                ? Colors.roseDark
-                                : Colors.emeraldDark,
-                          },
-                        ]}
-                      >
-                        {t.type === 'Debited' ? '-' : '+'}₹{Math.abs(t.amount)}
-                      </Text>
-                    </View>
                   ))
                 )}
               </View>
@@ -1830,21 +1803,43 @@ export default function PartnerDetailScreen() {
                   Business & Contact Details
                 </Text>
 
-                <Text style={styles.label}>COMPANY / TRADE NAME</Text>
+                <Text style={styles.label}>COMPANY / TRADE NAME *</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[
+                    styles.input,
+                    profileErrors.tradeName && styles.inputError,
+                  ]}
                   value={tradeName}
-                  onChangeText={setTradeName}
+                  onChangeText={t => {
+                    setTradeName(t);
+                    clearProfileError('tradeName');
+                  }}
                   editable={canEdit}
                 />
+                {profileErrors.tradeName && (
+                  <Text style={styles.fieldErrorText}>
+                    {profileErrors.tradeName}
+                  </Text>
+                )}
 
-                <Text style={styles.label}>OWNER / CONTACT NAME</Text>
+                <Text style={styles.label}>OWNER / CONTACT NAME *</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[
+                    styles.input,
+                    profileErrors.ownerName && styles.inputError,
+                  ]}
                   value={ownerName}
-                  onChangeText={setOwnerName}
+                  onChangeText={t => {
+                    setOwnerName(t);
+                    clearProfileError('ownerName');
+                  }}
                   editable={canEdit}
                 />
+                {profileErrors.ownerName && (
+                  <Text style={styles.fieldErrorText}>
+                    {profileErrors.ownerName}
+                  </Text>
+                )}
 
                 <Text style={styles.label}>LEGAL ENTITY NAME</Text>
                 <TextInput
@@ -1882,55 +1877,105 @@ export default function PartnerDetailScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>EMAIL</Text>
                     <TextInput
-                      style={styles.input}
+                      style={[
+                        styles.input,
+                        profileErrors.email && styles.inputError,
+                      ]}
                       value={email}
-                      onChangeText={setEmail}
+                      onChangeText={t => {
+                        setEmail(t);
+                        clearProfileError('email');
+                      }}
                       editable={canEdit}
+                      keyboardType="email-address"
                       autoCapitalize="none"
                     />
+                    {profileErrors.email && (
+                      <Text style={styles.fieldErrorText}>
+                        {profileErrors.email}
+                      </Text>
+                    )}
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>ALT. PHONE</Text>
                     <TextInput
-                      style={styles.input}
+                      style={[
+                        styles.input,
+                        profileErrors.alternateMobile && styles.inputError,
+                      ]}
                       value={alternateMobile}
-                      onChangeText={t =>
-                        setAlternateMobile(t.replace(/\D/g, ''))
-                      }
+                      onChangeText={t => {
+                        setAlternateMobile(t.replace(/\D/g, '').slice(0, 10));
+                        clearProfileError('alternateMobile');
+                      }}
                       editable={canEdit}
-                      keyboardType="phone-pad"
+                      keyboardType="number-pad"
                       maxLength={10}
                     />
+                    {profileErrors.alternateMobile && (
+                      <Text style={styles.fieldErrorText}>
+                        {profileErrors.alternateMobile}
+                      </Text>
+                    )}
                   </View>
                 </View>
 
                 <Text style={styles.label}>GSTIN</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[
+                    styles.input,
+                    profileErrors.gstNumber && styles.inputError,
+                  ]}
                   value={gstNumber}
-                  onChangeText={t => setGstNumber(t.toUpperCase())}
+                  onChangeText={t => {
+                    setGstNumber(
+                      t
+                        .replace(/[^a-zA-Z0-9]/g, '')
+                        .toUpperCase()
+                        .slice(0, 15)
+                    );
+                    clearProfileError('gstNumber');
+                  }}
                   editable={canEdit}
                   autoCapitalize="characters"
                   maxLength={15}
                 />
+                {profileErrors.gstNumber && (
+                  <Text style={styles.fieldErrorText}>
+                    {profileErrors.gstNumber}
+                  </Text>
+                )}
 
-                <Text style={styles.label}>REGISTERED BUSINESS ADDRESS</Text>
+                <Text style={styles.label}>REGISTERED BUSINESS ADDRESS *</Text>
                 <TextInput
-                  style={[styles.input, { minHeight: 64, textAlignVertical: 'top' }]}
+                  style={[
+                    styles.input,
+                    { minHeight: 64, textAlignVertical: 'top' },
+                    profileErrors.registeredAddress && styles.inputError,
+                  ]}
                   value={registeredAddress}
-                  onChangeText={setRegisteredAddress}
+                  onChangeText={t => {
+                    setRegisteredAddress(t);
+                    clearProfileError('registeredAddress');
+                  }}
                   editable={canEdit}
                   multiline
                 />
+                {profileErrors.registeredAddress && (
+                  <Text style={styles.fieldErrorText}>
+                    {profileErrors.registeredAddress}
+                  </Text>
+                )}
 
                 <View style={styles.twoColRow}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.label}>BASE CITY</Text>
+                    <Text style={styles.label}>BASE CITY *</Text>
                     <TouchableOpacity
                       style={[
                         styles.input,
                         styles.citySelectTrigger,
                         !canEdit && { opacity: 0.7 },
+                        profileErrors.baseCity && styles.inputError,
                       ]}
                       disabled={!canEdit}
                       onPress={() => setCityPickerVisible(true)}
@@ -1952,17 +1997,33 @@ export default function PartnerDetailScreen() {
                         color={Colors.textSecondary}
                       />
                     </TouchableOpacity>
+                    {profileErrors.baseCity && (
+                      <Text style={styles.fieldErrorText}>
+                        {profileErrors.baseCity}
+                      </Text>
+                    )}
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>PINCODE</Text>
                     <TextInput
-                      style={styles.input}
+                      style={[
+                        styles.input,
+                        profileErrors.pincode && styles.inputError,
+                      ]}
                       value={pincode}
-                      onChangeText={t => setPincode(t.replace(/\D/g, ''))}
+                      onChangeText={t => {
+                        setPincode(t.replace(/\D/g, '').slice(0, 6));
+                        clearProfileError('pincode');
+                      }}
                       editable={canEdit}
                       keyboardType="number-pad"
                       maxLength={6}
                     />
+                    {profileErrors.pincode && (
+                      <Text style={styles.fieldErrorText}>
+                        {profileErrors.pincode}
+                      </Text>
+                    )}
                   </View>
                 </View>
 
@@ -2010,22 +2071,44 @@ export default function PartnerDetailScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>DEPOSIT TARGET (₹)</Text>
                     <TextInput
-                      style={styles.input}
+                      style={[
+                        styles.input,
+                        profileErrors.depositReq && styles.inputError,
+                      ]}
                       value={depositReq}
-                      onChangeText={setDepositReq}
+                      onChangeText={t => {
+                        setDepositReq(t.replace(/\D/g, ''));
+                        clearProfileError('depositReq');
+                      }}
                       editable={canEdit}
-                      keyboardType="numeric"
+                      keyboardType="number-pad"
                     />
+                    {profileErrors.depositReq && (
+                      <Text style={styles.fieldErrorText}>
+                        {profileErrors.depositReq}
+                      </Text>
+                    )}
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>DEPOSIT PAID (₹)</Text>
                     <TextInput
-                      style={styles.input}
+                      style={[
+                        styles.input,
+                        profileErrors.depositPaid && styles.inputError,
+                      ]}
                       value={depositPaid}
-                      onChangeText={setDepositPaid}
+                      onChangeText={t => {
+                        setDepositPaid(t.replace(/\D/g, ''));
+                        clearProfileError('depositPaid');
+                      }}
                       editable={canEdit}
-                      keyboardType="numeric"
+                      keyboardType="number-pad"
                     />
+                    {profileErrors.depositPaid && (
+                      <Text style={styles.fieldErrorText}>
+                        {profileErrors.depositPaid}
+                      </Text>
+                    )}
                   </View>
                 </View>
               </View>
@@ -2139,6 +2222,19 @@ export default function PartnerDetailScreen() {
                   })}
                 </View>
 
+                {canEdit && profileSubmitError && (
+                  <View style={styles.profileErrorBanner}>
+                    <Ionicons
+                      name="alert-circle"
+                      size={16}
+                      color={Colors.roseDark}
+                    />
+                    <Text style={styles.profileErrorBannerText}>
+                      {profileSubmitError}
+                    </Text>
+                  </View>
+                )}
+
                 {canEdit && (
                   <TouchableOpacity
                     style={[
@@ -2178,6 +2274,7 @@ export default function PartnerDetailScreen() {
         onSelect={item => {
           setBaseCity(item.city);
           setStateName(item.state);
+          clearProfileError('baseCity');
         }}
         onClose={() => setCityPickerVisible(false)}
       />
@@ -2497,16 +2594,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-  },
-  subtleRejectLink: {
-    alignSelf: 'center',
-    marginTop: 10,
-    paddingVertical: 4,
-  },
-  subtleRejectText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: Colors.roseDark,
   },
   inlineActionBox: {
     marginTop: 12,
@@ -2881,5 +2968,34 @@ const styles = StyleSheet.create({
   autoStateInput: {
     backgroundColor: Colors.background,
     color: Colors.navyDeep,
+  },
+  inputError: {
+    borderColor: Colors.rose,
+    backgroundColor: '#FFF5F5',
+  },
+  fieldErrorText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.roseDark,
+    marginTop: -6,
+    marginBottom: 8,
+  },
+  profileErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.roseLight,
+    borderWidth: 1,
+    borderColor: Colors.rose,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 8,
+  },
+  profileErrorBannerText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.roseDark,
   },
 });

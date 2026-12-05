@@ -9,7 +9,8 @@ export type AdminRole =
   | 'Super Admin'
   | 'Admin'
   | 'Dispatch Manager'
-  | 'Finance Admin';
+  | 'Finance Admin'
+  | 'Supervisor';
 
 export interface SoftDeletable {
   is_deleted?: boolean;
@@ -88,7 +89,6 @@ export interface VendorProfile {
   trade_name: string;
   active: boolean;
   tier: string;
-  wallet_balance: number;
   security_deposit_required: number;
   security_deposit_paid: number;
   support_phone: string;
@@ -136,18 +136,6 @@ export interface AuthSession {
   expiresAt: number; // issuedAt + 24 hours (86,400,000 ms)
 }
 
-export interface WalletTransaction {
-  txn_id: string;
-  vendor_id: string;
-  title: string;
-  reason_code: string;
-  booking_ref: string;
-  created_at: string;
-  closing_balance: number;
-  amount: number;
-  type: 'Debited' | 'Credited';
-}
-
 export type OrderType = 'Transport' | 'PackersAndMovers';
 
 export interface ContactPerson {
@@ -161,11 +149,7 @@ export interface MaterialToTake {
   quantity: string;
 }
 
-export type CustomerType =
-  | 'Individual'
-  | 'Corporate'
-  | 'Broker'
-  | 'Relocation Partner';
+export type CustomerType = 'Individual' | 'Corporate';
 
 export interface CustomerMaster extends SoftDeletable {
   customer_id: string;
@@ -182,14 +166,6 @@ export interface CustomerMaster extends SoftDeletable {
   active: boolean;
   notes?: string;
   created_at: string;
-}
-
-export interface InventoryItem extends SoftDeletable {
-  item_id: string;
-  name: string;
-  volume_cft: number;
-  active: boolean;
-  updated_at: string;
 }
 
 export interface VehicleMaster extends SoftDeletable {
@@ -209,6 +185,13 @@ export interface CityStateMaster extends SoftDeletable {
   updated_at: string;
 }
 
+export interface AddonMaster extends SoftDeletable {
+  addon_id: string;
+  title: string;
+  active: boolean;
+  updated_at: string;
+}
+
 export interface Order {
   booking_id: string;
   vendor_id: string;
@@ -223,8 +206,14 @@ export interface Order {
   amount_to_collect: number;
   supervisor_name: string | null;
   pickup_address: string;
+  pickup_city?: string;
+  pickup_state?: string;
+  pickup_pincode?: string;
   pickup_meta: string; // e.g., "1 | Lift Absent | 50 Meters"
   drop_address: string;
+  drop_city?: string;
+  drop_state?: string;
+  drop_pincode?: string;
   drop_meta: string;   // e.g., "4 | Lift Absent | 50 Meters"
   has_modification: boolean;
 
@@ -248,6 +237,10 @@ export interface Order {
 
   // Packers & Movers Specific
   survey_file_name?: string;
+  inventory_pdf_url?: string;
+  inventory_pdf_drive_id?: string;
+  inventory_pdf_folder_url?: string;
+  inventory_pdf_size?: number;
   materials_to_take?: MaterialToTake[];
   packing_type?: string;
   addon_services?: string[];

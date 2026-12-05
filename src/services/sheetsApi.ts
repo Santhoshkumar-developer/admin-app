@@ -4,14 +4,13 @@ import {
   AgreementStatus,
   VendorProfile,
   VendorServiceCoverage,
-  WalletTransaction,
   Order,
   OrderModification,
   CustomerMaster,
   CustomerType,
-  InventoryItem,
   VehicleMaster,
   CityStateMaster,
+  AddonMaster,
 } from '../types/models';
 import {
   deriveOperatingLocationsFromCoverage,
@@ -36,12 +35,11 @@ export interface AdminSyncedPayload {
   admins: AdminUser[];
   vendors: VendorProfile[];
   orders: Order[];
-  transactions: WalletTransaction[];
   modifications: Record<string, OrderModification>;
   customers: CustomerMaster[];
-  inventory: InventoryItem[];
   vehicles: VehicleMaster[];
   cityStates?: CityStateMaster[];
+  addons: AddonMaster[];
   accountSettings?: AccountSettingsPayload;
   source: 'google_sheets_live';
   syncedAt: string;
@@ -109,7 +107,8 @@ function normalizeAdminRole(val: unknown): AdminRole {
     str === 'Super Admin' ||
     str === 'Admin' ||
     str === 'Dispatch Manager' ||
-    str === 'Finance Admin'
+    str === 'Finance Admin' ||
+    str === 'Supervisor'
   ) {
     return str;
   }
@@ -194,6 +193,19 @@ function normalizeSheetOrder(raw: any): Order {
     survey_file_name: raw?.survey_file_name
       ? String(raw.survey_file_name)
       : undefined,
+    inventory_pdf_url: raw?.inventory_pdf_url
+      ? String(raw.inventory_pdf_url)
+      : undefined,
+    inventory_pdf_drive_id: raw?.inventory_pdf_drive_id
+      ? String(raw.inventory_pdf_drive_id)
+      : undefined,
+    inventory_pdf_folder_url: raw?.inventory_pdf_folder_url
+      ? String(raw.inventory_pdf_folder_url)
+      : undefined,
+    inventory_pdf_size:
+      raw?.inventory_pdf_size !== undefined && raw?.inventory_pdf_size !== ''
+        ? Number(raw.inventory_pdf_size)
+        : undefined,
     materials_to_take: Array.isArray(materialsToTake)
       ? materialsToTake
       : undefined,
@@ -224,12 +236,7 @@ function normalizeSheetOrder(raw: any): Order {
 
 function normalizeCustomerType(val: unknown): CustomerType {
   const str = String(val || '').trim();
-  if (
-    str === 'Individual' ||
-    str === 'Corporate' ||
-    str === 'Broker' ||
-    str === 'Relocation Partner'
-  ) {
+  if (str === 'Individual' || str === 'Corporate') {
     return str;
   }
   return 'Individual';
@@ -251,19 +258,6 @@ function normalizeSheetCustomer(raw: any): CustomerMaster {
     active: normalizeBoolean(raw?.active, true),
     notes: raw?.notes ? String(raw.notes) : undefined,
     created_at: String(raw?.created_at || new Date().toISOString()),
-    is_deleted: normalizeBoolean(raw?.is_deleted, false),
-    deleted_at: raw?.deleted_at ? String(raw.deleted_at) : undefined,
-    deleted_by: raw?.deleted_by ? String(raw.deleted_by) : undefined,
-  };
-}
-
-function normalizeSheetInventoryItem(raw: any): InventoryItem {
-  return {
-    item_id: String(raw?.item_id || `INV-${Date.now()}`),
-    name: String(raw?.name || ''),
-    volume_cft: Number(raw?.volume_cft ?? 0),
-    active: normalizeBoolean(raw?.active, true),
-    updated_at: String(raw?.updated_at || new Date().toISOString()),
     is_deleted: normalizeBoolean(raw?.is_deleted, false),
     deleted_at: raw?.deleted_at ? String(raw.deleted_at) : undefined,
     deleted_by: raw?.deleted_by ? String(raw.deleted_by) : undefined,
@@ -297,17 +291,15 @@ function normalizeSheetCityState(raw: any): CityStateMaster {
   };
 }
 
-function normalizeSheetTransaction(raw: any): WalletTransaction {
+function normalizeSheetAddon(raw: any): AddonMaster {
   return {
-    txn_id: String(raw?.txn_id || ''),
-    vendor_id: String(raw?.vendor_id || ''),
-    title: String(raw?.title || ''),
-    reason_code: String(raw?.reason_code || ''),
-    booking_ref: String(raw?.booking_ref || ''),
-    created_at: String(raw?.created_at || ''),
-    closing_balance: Number(raw?.closing_balance ?? 0),
-    amount: Number(raw?.amount ?? 0),
-    type: String(raw?.type).trim() === 'Credited' ? 'Credited' : 'Debited',
+    addon_id: String(raw?.addon_id || `ADN-${Date.now()}`),
+    title: String(raw?.title || '').trim(),
+    active: normalizeBoolean(raw?.active, true),
+    updated_at: String(raw?.updated_at || new Date().toISOString()),
+    is_deleted: normalizeBoolean(raw?.is_deleted, false),
+    deleted_at: raw?.deleted_at ? String(raw.deleted_at) : undefined,
+    deleted_by: raw?.deleted_by ? String(raw.deleted_by) : undefined,
   };
 }
 
@@ -479,7 +471,6 @@ function normalizeSheetVendor(raw: any): VendorProfile {
     trade_name: String(raw?.trade_name || ''),
     active: rawActive,
     tier: String(raw?.tier || 'Bronze Vendor'),
-    wallet_balance: Number(raw?.wallet_balance ?? 0),
     security_deposit_required: Number(raw?.security_deposit_required ?? 30000),
     security_deposit_paid: Number(raw?.security_deposit_paid ?? 0),
     support_phone: String(raw?.support_phone || '+918000123456'),
@@ -552,7 +543,7 @@ function normalizeSheetAdmin(raw: any): AdminUser {
 }
 
 /**
- * Fetches full Admin + Vendor + Order + Wallet + Modification + Masters dataset
+ * Fetches full Admin + Vendor + Order + Modification + Masters dataset
  * directly from the live Google Apps Script Web App API (no mock/seed fallback).
  */
 export async function fetchAdminSheetData(
@@ -639,16 +630,8 @@ export async function fetchAdminSheetData(
     ? json.admins.map(normalizeSheetAdmin)
     : [];
 
-  const txnsList: WalletTransaction[] = Array.isArray(json.transactions)
-    ? json.transactions.map(normalizeSheetTransaction)
-    : [];
-
   const customersList: CustomerMaster[] = Array.isArray(json.customers)
     ? json.customers.map(normalizeSheetCustomer)
-    : [];
-
-  const inventoryList: InventoryItem[] = Array.isArray(json.inventory)
-    ? json.inventory.map(normalizeSheetInventoryItem)
     : [];
 
   const vehiclesList: VehicleMaster[] = Array.isArray(json.vehicles)
@@ -662,6 +645,12 @@ export async function fetchAdminSheetData(
         .map(normalizeSheetCityState)
         .filter((item: CityStateMaster) => Boolean(item.city))
     : undefined;
+
+  const addonsList: AddonMaster[] = Array.isArray(json.addons)
+    ? json.addons
+        .map(normalizeSheetAddon)
+        .filter((item: AddonMaster) => Boolean(item.title))
+    : [];
 
   const rawAccSettings = json.accountSettings;
   const parsedAccountSettings: AccountSettingsPayload | undefined =
@@ -699,12 +688,11 @@ export async function fetchAdminSheetData(
     admins: adminsList,
     vendors: vendorsList,
     orders: ordersList,
-    transactions: txnsList,
     modifications: parsedMods,
     customers: customersList,
-    inventory: inventoryList,
     vehicles: vehiclesList,
     cityStates: cityStatesList,
+    addons: addonsList,
     accountSettings: parsedAccountSettings,
     source: 'google_sheets_live',
     syncedAt: json.syncedAt || new Date().toISOString(),
@@ -814,6 +802,13 @@ export async function uploadPartnerAgreementToDrive(
     };
   }
 
+  if (!input.base64Data) {
+    return {
+      success: false,
+      error: 'PDF file data could not be read. Please re-select the PDF.',
+    };
+  }
+
   if (input.fileSize && input.fileSize > MAX_AGREEMENT_PDF_BYTES) {
     return {
       success: false,
@@ -850,7 +845,16 @@ export async function uploadPartnerAgreementToDrive(
       };
     }
 
-    const data = JSON.parse(rawText);
+    let data: any = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      return {
+        success: false,
+        error:
+          'Google Apps Script returned an unexpected response (non-JSON). Please redeploy the Web App with Drive permissions and "Who has access: Anyone".',
+      };
+    }
     if (!data?.success) {
       return {
         success: false,
@@ -877,6 +881,119 @@ export async function uploadPartnerAgreementToDrive(
     return {
       success: false,
       error: err?.message || 'Network error while uploading PDF to Google Drive.',
+    };
+  }
+}
+
+export interface UploadOrderInventoryPdfInput {
+  orderRef?: string;
+  bookingId?: string;
+  customerName?: string;
+  fileName: string;
+  mimeType?: string;
+  base64Data: string;
+  fileSize?: number;
+  folderId?: string;
+}
+
+export interface UploadOrderInventoryPdfResult {
+  success: boolean;
+  fileName?: string;
+  fileUrl?: string;
+  driveFileId?: string;
+  driveUrl?: string;
+  driveFolderUrl?: string;
+  fileSize?: number;
+  error?: string;
+}
+
+/**
+ * Uploads an Order Inventory List PDF (Base64 encoded) to Google Drive
+ * via the Google Apps Script Web App backend (`uploadOrderInventoryPdf` action).
+ */
+export async function uploadOrderInventoryPdfToDrive(
+  input: UploadOrderInventoryPdfInput,
+  customApiUrl?: string
+): Promise<UploadOrderInventoryPdfResult> {
+  const targetUrl = (customApiUrl || DEFAULT_API_URL).trim();
+  if (!targetUrl) {
+    return {
+      success: false,
+      error:
+        'Google Apps Script API URL is not configured. Please set the API URL in Masters/Settings.',
+    };
+  }
+
+  if (!input.base64Data) {
+    return {
+      success: false,
+      error: 'PDF file data could not be read. Please re-select the PDF.',
+    };
+  }
+
+  if (input.fileSize && input.fileSize > MAX_AGREEMENT_PDF_BYTES) {
+    return {
+      success: false,
+      error: 'PDF file exceeds the 10 MB upload limit.',
+    };
+  }
+
+  try {
+    const response = await fetch(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'uploadOrderInventoryPdf',
+        order_ref: input.orderRef,
+        booking_id: input.bookingId,
+        customer_name: input.customerName,
+        file_name: input.fileName,
+        mime_type: input.mimeType || 'application/pdf',
+        base64_data: input.base64Data,
+        file_size: input.fileSize,
+        folder_id: (input.folderId || DEFAULT_DRIVE_FOLDER_ID).trim() || undefined,
+      }),
+    });
+
+    const rawText = await response.text();
+    if (!response.ok) {
+      return {
+        success: false,
+        error: `HTTP ${response.status}: ${rawText.slice(0, 180)}`,
+      };
+    }
+
+    let data: any = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      return {
+        success: false,
+        error:
+          'Google Apps Script returned an unexpected response (non-JSON). Please redeploy the Web App with Drive permissions and "Who has access: Anyone".',
+      };
+    }
+    if (!data?.success) {
+      return {
+        success: false,
+        error: data?.error || 'Google Drive upload was rejected by server.',
+      };
+    }
+
+    const resolvedUrl = data.fileUrl || data.driveUrl;
+    return {
+      success: true,
+      fileName: data.fileName || input.fileName,
+      fileUrl: resolvedUrl,
+      driveFileId: data.driveFileId,
+      driveUrl: resolvedUrl,
+      driveFolderUrl: data.driveFolderUrl,
+      fileSize: data.fileSize ?? input.fileSize,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Network error while uploading inventory PDF to Google Drive.',
     };
   }
 }

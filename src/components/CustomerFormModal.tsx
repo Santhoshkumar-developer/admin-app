@@ -7,7 +7,6 @@ import {
   StyleSheet,
   ScrollView,
   Modal,
-  Alert,
   KeyboardAvoidingView,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,12 +17,7 @@ import { useAdminStore } from '../store/adminStore';
 import { Colors } from '../theme/colors';
 import { CustomerMaster, CustomerType } from '../types/models';
 
-const CUSTOMER_TYPES: CustomerType[] = [
-  'Individual',
-  'Corporate',
-  'Broker',
-  'Relocation Partner',
-];
+const CUSTOMER_TYPES: CustomerType[] = ['Individual', 'Corporate'];
 
 export interface CustomerFormModalProps {
   visible: boolean;
@@ -62,20 +56,43 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   const [cState, setCState] = useState('Tamil Nadu');
   const [cPincode, setCPincode] = useState('');
   const [cNotes, setCNotes] = useState('');
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const clearFieldError = (field: string) => {
+    setErrors(prev => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (submitError) setSubmitError(null);
+  };
 
   useEffect(() => {
     if (!visible) return;
+    setErrors({});
+    setSubmitError(null);
     if (editingCustomer) {
       setCName(editingCustomer.name);
-      setCMobile(editingCustomer.mobile);
+      setCMobile((editingCustomer.mobile || '').replace(/\D/g, '').slice(0, 10));
       setCEmail(editingCustomer.email || '');
-      setCType(editingCustomer.customer_type);
+      setCType(
+        editingCustomer.customer_type === 'Corporate'
+          ? 'Corporate'
+          : 'Individual'
+      );
       setCCompany(editingCustomer.company_name || '');
-      setCGst(editingCustomer.gst_number || '');
+      setCGst(
+        (editingCustomer.gst_number || '')
+          .replace(/[^a-zA-Z0-9]/g, '')
+          .toUpperCase()
+          .slice(0, 15)
+      );
       setCAddress(editingCustomer.address);
       setCCity(editingCustomer.city);
       setCState(editingCustomer.state || '');
-      setCPincode(editingCustomer.pincode || '');
+      setCPincode((editingCustomer.pincode || '').replace(/\D/g, '').slice(0, 6));
       setCNotes(editingCustomer.notes || '');
     } else {
       setCName('');
@@ -94,33 +111,65 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
 
   const handleSave = async () => {
     if (isSaving) return;
+    setSubmitError(null);
+
+    const nextErrors: Record<string, string> = {};
     if (!cName.trim()) {
-      Alert.alert('Required', 'Please enter customer name.');
-      return;
+      nextErrors.name = 'Please enter customer name.';
     }
+
     const cleanMobile = cMobile.replace(/\D/g, '');
-    if (cleanMobile.length < 10) {
-      Alert.alert('Required', 'Please enter a valid 10-digit mobile number.');
-      return;
+    if (cleanMobile.length !== 10) {
+      nextErrors.mobile = 'Please enter a valid 10-digit mobile number.';
     }
-    if (!cAddress.trim() || !cCity.trim()) {
-      Alert.alert('Required', 'Please enter address and city.');
+
+    const trimmedEmail = cEmail.trim();
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      nextErrors.email = 'Please enter a valid email address.';
+    }
+
+    const cleanGst = cGst.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (cType === 'Corporate') {
+      if (!cCompany.trim()) {
+        nextErrors.company = 'Please enter company name.';
+      }
+      if (cleanGst.length !== 15) {
+        nextErrors.gst = 'Please enter a valid 15-character alphanumeric GSTIN.';
+      }
+    }
+
+    if (!cAddress.trim()) {
+      nextErrors.address = 'Please enter address.';
+    }
+
+    if (!cCity.trim()) {
+      nextErrors.city = 'Please select a city.';
+    }
+
+    const cleanPincode = cPincode.replace(/\D/g, '');
+    if (cleanPincode.length !== 6) {
+      nextErrors.pincode = 'Please enter a valid 6-digit pincode.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors);
       return;
     }
 
+    setErrors({});
     setIsSaving(true);
     try {
       const payload = {
         name: cName.trim(),
         mobile: cleanMobile,
-        email: cEmail.trim() || undefined,
+        email: trimmedEmail || undefined,
         customer_type: cType,
-        company_name: cCompany.trim() || undefined,
-        gst_number: cGst.trim().toUpperCase() || undefined,
+        company_name: cType === 'Corporate' ? cCompany.trim() || undefined : undefined,
+        gst_number: cType === 'Corporate' ? cleanGst || undefined : undefined,
         address: cAddress.trim(),
         city: cCity.trim(),
         state: cState.trim() || undefined,
-        pincode: cPincode.trim() || undefined,
+        pincode: cleanPincode || undefined,
         notes: cNotes.trim() || undefined,
       };
 
@@ -134,7 +183,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         onSaved?.(created);
       }
     } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Failed to save customer.');
+      setSubmitError(err?.message || 'Failed to save customer.');
     } finally {
       setIsSaving(false);
     }
@@ -178,7 +227,13 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                       styles.modalChip,
                       cType === t && styles.modalChipActive,
                     ]}
-                    onPress={() => setCType(t)}
+                    onPress={() => {
+                      setCType(t);
+                      if (t === 'Individual') {
+                        clearFieldError('company');
+                        clearFieldError('gst');
+                      }
+                    }}
                   >
                     <Text
                       style={[
@@ -194,74 +249,118 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
 
               <Text style={styles.fieldLabel}>Full Name *</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, errors.name && styles.inputError]}
                 placeholder="e.g. Ramesh Kumar"
                 placeholderTextColor={Colors.textMuted}
                 value={cName}
-                onChangeText={setCName}
+                onChangeText={text => {
+                  setCName(text);
+                  clearFieldError('name');
+                }}
               />
+              {errors.name && <Text style={styles.errorText}>{errors.name}</Text>}
 
               <Text style={styles.fieldLabel}>Mobile Number (10 digits) *</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, errors.mobile && styles.inputError]}
                 placeholder="9876543210"
                 placeholderTextColor={Colors.textMuted}
-                keyboardType="phone-pad"
-                maxLength={12}
+                keyboardType="number-pad"
+                maxLength={10}
                 value={cMobile}
-                onChangeText={setCMobile}
+                onChangeText={text => {
+                  setCMobile(text.replace(/\D/g, '').slice(0, 10));
+                  clearFieldError('mobile');
+                }}
               />
+              {errors.mobile && (
+                <Text style={styles.errorText}>{errors.mobile}</Text>
+              )}
 
               <Text style={styles.fieldLabel}>Email</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, errors.email && styles.inputError]}
                 placeholder="customer@example.com"
                 placeholderTextColor={Colors.textMuted}
                 keyboardType="email-address"
                 autoCapitalize="none"
                 value={cEmail}
-                onChangeText={setCEmail}
+                onChangeText={text => {
+                  setCEmail(text);
+                  clearFieldError('email');
+                }}
               />
+              {errors.email && (
+                <Text style={styles.errorText}>{errors.email}</Text>
+              )}
 
-              {(cType === 'Corporate' ||
-                cType === 'Broker' ||
-                cType === 'Relocation Partner') && (
+              {cType === 'Corporate' && (
                 <>
-                  <Text style={styles.fieldLabel}>Company Name</Text>
+                  <Text style={styles.fieldLabel}>Company Name *</Text>
                   <TextInput
-                    style={styles.input}
+                    style={[styles.input, errors.company && styles.inputError]}
                     placeholder="e.g. Kovai Tech Solutions Pvt Ltd"
                     placeholderTextColor={Colors.textMuted}
                     value={cCompany}
-                    onChangeText={setCCompany}
+                    onChangeText={text => {
+                      setCCompany(text);
+                      clearFieldError('company');
+                    }}
                   />
+                  {errors.company && (
+                    <Text style={styles.errorText}>{errors.company}</Text>
+                  )}
 
-                  <Text style={styles.fieldLabel}>GSTIN</Text>
+                  <Text style={styles.fieldLabel}>
+                    GSTIN (15 chars alphanumeric) *
+                  </Text>
                   <TextInput
-                    style={styles.input}
+                    style={[styles.input, errors.gst && styles.inputError]}
                     placeholder="33AAACK1234F1Z5"
                     placeholderTextColor={Colors.textMuted}
                     autoCapitalize="characters"
+                    maxLength={15}
                     value={cGst}
-                    onChangeText={setCGst}
+                    onChangeText={text => {
+                      setCGst(
+                        text
+                          .replace(/[^a-zA-Z0-9]/g, '')
+                          .toUpperCase()
+                          .slice(0, 15)
+                      );
+                      clearFieldError('gst');
+                    }}
                   />
+                  {errors.gst && (
+                    <Text style={styles.errorText}>{errors.gst}</Text>
+                  )}
                 </>
               )}
 
               <Text style={styles.fieldLabel}>Address *</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, errors.address && styles.inputError]}
                 placeholder="Street, Area, Landmark"
                 placeholderTextColor={Colors.textMuted}
                 value={cAddress}
-                onChangeText={setCAddress}
+                onChangeText={text => {
+                  setCAddress(text);
+                  clearFieldError('address');
+                }}
               />
+              {errors.address && (
+                <Text style={styles.errorText}>{errors.address}</Text>
+              )}
 
               <View style={styles.row2}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.fieldLabel}>City *</Text>
                   <TouchableOpacity
-                    style={[styles.input, styles.pickerTrigger]}
+                    style={[
+                      styles.input,
+                      styles.pickerTrigger,
+                      errors.city && styles.inputError,
+                    ]}
                     onPress={() => setCityPickerVisible(true)}
                     activeOpacity={0.8}
                   >
@@ -281,18 +380,27 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                       color={Colors.textSecondary}
                     />
                   </TouchableOpacity>
+                  {errors.city && (
+                    <Text style={styles.errorText}>{errors.city}</Text>
+                  )}
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.fieldLabel}>Pincode</Text>
+                  <Text style={styles.fieldLabel}>Pincode *</Text>
                   <TextInput
-                    style={styles.input}
+                    style={[styles.input, errors.pincode && styles.inputError]}
                     placeholder="641002"
                     placeholderTextColor={Colors.textMuted}
                     keyboardType="number-pad"
                     maxLength={6}
                     value={cPincode}
-                    onChangeText={setCPincode}
+                    onChangeText={text => {
+                      setCPincode(text.replace(/\D/g, '').slice(0, 6));
+                      clearFieldError('pincode');
+                    }}
                   />
+                  {errors.pincode && (
+                    <Text style={styles.errorText}>{errors.pincode}</Text>
+                  )}
                 </View>
               </View>
 
@@ -314,6 +422,17 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                 value={cNotes}
                 onChangeText={setCNotes}
               />
+
+              {submitError && (
+                <View style={styles.submitErrorBanner}>
+                  <Ionicons
+                    name="alert-circle"
+                    size={16}
+                    color={Colors.roseDark}
+                  />
+                  <Text style={styles.submitErrorText}>{submitError}</Text>
+                </View>
+              )}
 
               <TouchableOpacity
                 style={[styles.saveBtn, isSaving && { opacity: 0.75 }]}
@@ -341,6 +460,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         onSelect={item => {
           setCCity(item.city);
           setCState(item.state);
+          clearFieldError('city');
         }}
         onClose={() => setCityPickerVisible(false)}
       />
@@ -449,5 +569,33 @@ const styles = StyleSheet.create({
     color: Colors.white,
     fontSize: 15,
     fontWeight: '800',
+  },
+  inputError: {
+    borderColor: Colors.rose,
+    backgroundColor: '#FFF5F5',
+  },
+  errorText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.roseDark,
+    marginTop: 4,
+  },
+  submitErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.roseLight,
+    borderWidth: 1,
+    borderColor: Colors.rose,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 14,
+  },
+  submitErrorText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.roseDark,
   },
 });

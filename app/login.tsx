@@ -55,8 +55,6 @@ export default function LoginScreen() {
 
       if (result.accountType === 'partner' && result.partnerId) {
         router.replace(`/partners/${result.partnerId}`);
-      } else if (result.role === 'Finance Admin') {
-        router.replace('/(tabs)/wallet');
       } else {
         router.replace('/(tabs)/orders');
       }

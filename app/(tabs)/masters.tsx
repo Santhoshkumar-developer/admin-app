@@ -10,6 +10,8 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  RefreshControl,
+  ActivityIndicator,
   StatusBar as RNStatusBar,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
@@ -22,23 +24,28 @@ import { INDIAN_STATES_AND_UTS } from '../../src/data/indianCitiesStates';
 import { useAdminStore } from '../../src/store/adminStore';
 import { Colors, Shadows } from '../../src/theme/colors';
 import {
+  AddonMaster,
   CityStateMaster,
   CustomerMaster,
   CustomerType,
-  InventoryItem,
   VehicleMaster,
 } from '../../src/types/models';
 
-type MasterTab = 'customers' | 'inventory' | 'vehicles' | 'cities' | 'deleted';
+type MasterTab =
+  | 'customers'
+  | 'vehicles'
+  | 'cities'
+  | 'addons'
+  | 'deleted';
 type DeletedCategoryFilter =
   | 'All'
   | 'Customers'
-  | 'Inventory'
   | 'Vehicles'
-  | 'City & State';
+  | 'City & State'
+  | 'AddOns';
 
 interface DeletedRecordRow {
-  kind: 'customer' | 'inventory' | 'vehicle' | 'city';
+  kind: 'customer' | 'vehicle' | 'city' | 'addon';
   categoryLabel: Exclude<DeletedCategoryFilter, 'All'>;
   id: string;
   title: string;
@@ -63,8 +70,6 @@ function formatDeletedTimestamp(iso?: string): string {
 const CUSTOMER_TYPES: CustomerType[] = [
   'Individual',
   'Corporate',
-  'Broker',
-  'Relocation Partner',
 ];
 
 export default function MastersScreen() {
@@ -76,10 +81,12 @@ export default function MastersScreen() {
 
   const currentAdmin = useAdminStore(s => s.currentAdmin);
   const customers = useAdminStore(s => s.customers);
-  const inventory = useAdminStore(s => s.inventory);
   const vehicles = useAdminStore(s => s.vehicles);
   const cityStates = useAdminStore(s => s.cityStates);
+  const addons = useAdminStore(s => s.addons);
   const orders = useAdminStore(s => s.orders);
+  const isSyncing = useAdminStore(s => s.isSyncing);
+  const syncWithGoogleSheet = useAdminStore(s => s.syncWithGoogleSheet);
 
   const isSuperAdmin = useAdminStore(s => s.isSuperAdmin);
   const canManageMasters = useAdminStore(s => s.canManageMasters);
@@ -90,13 +97,6 @@ export default function MastersScreen() {
   const softDeleteCustomer = useAdminStore(s => s.softDeleteCustomer);
   const restoreCustomer = useAdminStore(s => s.restoreCustomer);
   const deleteCustomer = useAdminStore(s => s.deleteCustomer);
-
-  const createInventoryItem = useAdminStore(s => s.createInventoryItem);
-  const updateInventoryItem = useAdminStore(s => s.updateInventoryItem);
-  const toggleInventoryActive = useAdminStore(s => s.toggleInventoryActive);
-  const softDeleteInventoryItem = useAdminStore(s => s.softDeleteInventoryItem);
-  const restoreInventoryItem = useAdminStore(s => s.restoreInventoryItem);
-  const deleteInventoryItem = useAdminStore(s => s.deleteInventoryItem);
 
   const createVehicle = useAdminStore(s => s.createVehicle);
   const updateVehicle = useAdminStore(s => s.updateVehicle);
@@ -112,6 +112,13 @@ export default function MastersScreen() {
   const restoreCityState = useAdminStore(s => s.restoreCityState);
   const deleteCityState = useAdminStore(s => s.deleteCityState);
 
+  const createAddon = useAdminStore(s => s.createAddon);
+  const updateAddon = useAdminStore(s => s.updateAddon);
+  const toggleAddonActive = useAdminStore(s => s.toggleAddonActive);
+  const softDeleteAddon = useAdminStore(s => s.softDeleteAddon);
+  const restoreAddon = useAdminStore(s => s.restoreAddon);
+  const deleteAddon = useAdminStore(s => s.deleteAddon);
+
   const superAdmin = isSuperAdmin();
   const canEditMasters = canManageMasters();
   const allowSoftDelete = canSoftDelete();
@@ -120,9 +127,9 @@ export default function MastersScreen() {
   const [activeTab, setActiveTab] = useState<MasterTab>('customers');
   const [searchQuery, setSearchQuery] = useState('');
   const [customerFilter, setCustomerFilter] = useState<string>('All');
-  const [inventoryFilter, setInventoryFilter] = useState<string>('All');
   const [vehicleFilter, setVehicleFilter] = useState<string>('All');
   const [cityFilter, setCityFilter] = useState<string>('All');
+  const [addonFilter, setAddonFilter] = useState<string>('All');
   const [deletedFilter, setDeletedFilter] =
     useState<DeletedCategoryFilter>('All');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -132,6 +139,17 @@ export default function MastersScreen() {
     setTimeout(() => {
       setToastMsg(prev => (prev === msg ? null : prev));
     }, 3200);
+  };
+
+  const handleSyncData = async () => {
+    if (isSyncing) return;
+    await syncWithGoogleSheet();
+    const err = useAdminStore.getState().syncError;
+    if (err) {
+      Alert.alert('Sync Failed', err);
+    } else {
+      showToast('Data synced from Google Sheets.');
+    }
   };
 
   useEffect(() => {
@@ -145,10 +163,6 @@ export default function MastersScreen() {
     () => customers.filter(c => !c.is_deleted),
     [customers]
   );
-  const liveInventory = useMemo(
-    () => inventory.filter(i => !i.is_deleted),
-    [inventory]
-  );
   const liveVehicles = useMemo(
     () => vehicles.filter(v => !v.is_deleted),
     [vehicles]
@@ -157,14 +171,14 @@ export default function MastersScreen() {
     () => cityStates.filter(c => !c.is_deleted),
     [cityStates]
   );
+  const liveAddons = useMemo(
+    () => addons.filter(a => !a.is_deleted),
+    [addons]
+  );
 
   const deletedCustomers = useMemo(
     () => customers.filter(c => Boolean(c.is_deleted)),
     [customers]
-  );
-  const deletedInventory = useMemo(
-    () => inventory.filter(i => Boolean(i.is_deleted)),
-    [inventory]
   );
   const deletedVehicles = useMemo(
     () => vehicles.filter(v => Boolean(v.is_deleted)),
@@ -174,12 +188,16 @@ export default function MastersScreen() {
     () => cityStates.filter(c => Boolean(c.is_deleted)),
     [cityStates]
   );
+  const deletedAddons = useMemo(
+    () => addons.filter(a => Boolean(a.is_deleted)),
+    [addons]
+  );
 
   const totalDeletedCount =
     deletedCustomers.length +
-    deletedInventory.length +
     deletedVehicles.length +
-    deletedCityStates.length;
+    deletedCityStates.length +
+    deletedAddons.length;
 
   const allDeletedRecords = useMemo<DeletedRecordRow[]>(() => {
     const rows: DeletedRecordRow[] = [
@@ -191,15 +209,6 @@ export default function MastersScreen() {
         subtitle: `+91 ${c.mobile} · ${c.city}${c.company_name ? ` · ${c.company_name}` : ''}`,
         deleted_at: c.deleted_at,
         deleted_by: c.deleted_by,
-      })),
-      ...deletedInventory.map(i => ({
-        kind: 'inventory' as const,
-        categoryLabel: 'Inventory' as const,
-        id: i.item_id,
-        title: i.name,
-        subtitle: `Volume: ${i.volume_cft} CFT`,
-        deleted_at: i.deleted_at,
-        deleted_by: i.deleted_by,
       })),
       ...deletedVehicles.map(v => ({
         kind: 'vehicle' as const,
@@ -219,13 +228,27 @@ export default function MastersScreen() {
         deleted_at: c.deleted_at,
         deleted_by: c.deleted_by,
       })),
+      ...deletedAddons.map(a => ({
+        kind: 'addon' as const,
+        categoryLabel: 'AddOns' as const,
+        id: a.addon_id,
+        title: a.title,
+        subtitle: a.active ? 'Active' : 'Inactive',
+        deleted_at: a.deleted_at,
+        deleted_by: a.deleted_by,
+      })),
     ];
     return rows.sort((a, b) => {
       const ta = a.deleted_at ? new Date(a.deleted_at).getTime() : 0;
       const tb = b.deleted_at ? new Date(b.deleted_at).getTime() : 0;
       return tb - ta;
     });
-  }, [deletedCustomers, deletedInventory, deletedVehicles, deletedCityStates]);
+  }, [
+    deletedCustomers,
+    deletedVehicles,
+    deletedCityStates,
+    deletedAddons,
+  ]);
 
   const filteredDeletedRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -248,12 +271,6 @@ export default function MastersScreen() {
   const [customerModalVisible, setCustomerModalVisible] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<CustomerMaster | null>(null);
 
-  // Inventory Modal State
-  const [inventoryModalVisible, setInventoryModalVisible] = useState(false);
-  const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
-  const [iName, setIName] = useState('');
-  const [iVolume, setIVolume] = useState('');
-
   // Vehicle Modal State
   const [vehicleModalVisible, setVehicleModalVisible] = useState(false);
   const [editingVehicle, setEditingVehicle] = useState<VehicleMaster | null>(
@@ -261,7 +278,10 @@ export default function MastersScreen() {
   );
   const [vName, setVName] = useState('');
   const [vCapacity, setVCapacity] = useState('');
-  const [vRate, setVRate] = useState('');
+  const [vehicleErrors, setVehicleErrors] = useState<Record<string, string>>({});
+  const [vehicleSubmitError, setVehicleSubmitError] = useState<string | null>(
+    null
+  );
 
   // City-State Modal State
   const [cityModalVisible, setCityModalVisible] = useState(false);
@@ -269,6 +289,15 @@ export default function MastersScreen() {
     useState<CityStateMaster | null>(null);
   const [csCity, setCsCity] = useState('');
   const [csState, setCsState] = useState('');
+  const [cityErrors, setCityErrors] = useState<Record<string, string>>({});
+  const [citySubmitError, setCitySubmitError] = useState<string | null>(null);
+
+  // AddOns Modal State
+  const [addonModalVisible, setAddonModalVisible] = useState(false);
+  const [editingAddon, setEditingAddon] = useState<AddonMaster | null>(null);
+  const [addonTitle, setAddonTitle] = useState('');
+  const [addonErrors, setAddonErrors] = useState<Record<string, string>>({});
+  const [addonSubmitError, setAddonSubmitError] = useState<string | null>(null);
 
   // Linked order count per customer
   const customerOrderCounts = useMemo(() => {
@@ -313,35 +342,14 @@ export default function MastersScreen() {
     });
   }, [liveCustomers, searchQuery, customerFilter]);
 
-  // Filtered Inventory
-  const filteredInventory = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return liveInventory.filter(item => {
-      if (inventoryFilter === 'Active' && !item.active) return false;
-      if (inventoryFilter === 'Inactive' && item.active) return false;
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        item.item_id.toLowerCase().includes(q) ||
-        String(item.volume_cft).includes(q)
-      );
-    });
-  }, [liveInventory, searchQuery, inventoryFilter]);
-
   // Summary Stats
   const customerStats = useMemo(() => {
     const active = liveCustomers.filter(c => c.active).length;
     const b2b = liveCustomers.filter(
-      c => c.customer_type === 'Corporate' || c.customer_type === 'Broker'
+      c => c.customer_type === 'Corporate'
     ).length;
     return { total: liveCustomers.length, active, b2b };
   }, [liveCustomers]);
-
-  const inventoryStats = useMemo(() => {
-    const active = liveInventory.filter(i => i.active).length;
-    const totalVolume = liveInventory.reduce((sum, i) => sum + i.volume_cft, 0);
-    return { total: liveInventory.length, active, totalVolume };
-  }, [liveInventory]);
 
   // Open Customer Modal
   const openAddCustomer = () => {
@@ -380,76 +388,6 @@ export default function MastersScreen() {
     );
   };
 
-  // Open Inventory Modal
-  const openAddInventory = () => {
-    setEditingItem(null);
-    setIName('');
-    setIVolume('');
-    setInventoryModalVisible(true);
-  };
-
-  const openEditInventory = (item: InventoryItem) => {
-    setEditingItem(item);
-    setIName(item.name);
-    setIVolume(String(item.volume_cft));
-    setInventoryModalVisible(true);
-  };
-
-  const handleSaveInventory = async () => {
-    if (!iName.trim()) {
-      Alert.alert('Required', 'Please enter item name.');
-      return;
-    }
-    const vol = Number(iVolume);
-    if (!iVolume.trim() || isNaN(vol) || vol < 0) {
-      Alert.alert('Required', 'Please enter a valid volume in CFT.');
-      return;
-    }
-
-    if (isSavingMaster) return;
-    setIsSavingMaster(true);
-    try {
-      if (editingItem) {
-        await updateInventoryItem(editingItem.item_id, {
-          name: iName.trim(),
-          volume_cft: vol,
-        });
-      } else {
-        await createInventoryItem({
-          name: iName.trim(),
-          volume_cft: vol,
-        });
-      }
-      setInventoryModalVisible(false);
-    } finally {
-      setIsSavingMaster(false);
-    }
-  };
-
-  const confirmDeleteInventory = (item: InventoryItem) => {
-    Alert.alert(
-      'Move Inventory Item to Trash',
-      superAdmin
-        ? `Soft delete ${item.name} (${item.item_id})? You can restore or permanently delete it anytime from the Deleted tab.`
-        : `Soft delete ${item.name} (${item.item_id})? It will be hidden from active lists. Only a Super Admin can restore or permanently delete it.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Soft Delete',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await softDeleteInventoryItem(item.item_id);
-              showToast(`${item.name} moved to Trash.`);
-            } catch (err: any) {
-              Alert.alert('Not Allowed', err?.message || 'Unable to delete.');
-            }
-          },
-        },
-      ]
-    );
-  };
-
   // Filtered Vehicles & Stats
   const filteredVehicles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -479,11 +417,32 @@ export default function MastersScreen() {
   }, [liveVehicles]);
 
   // Open Vehicle Modal
+  const clearVehicleFieldError = (field: string) => {
+    setVehicleErrors(prev => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (vehicleSubmitError) setVehicleSubmitError(null);
+  };
+
+  const sanitizeDecimalInput = (text: string) => {
+    const cleaned = text.replace(/[^0-9.]/g, '');
+    const dotIndex = cleaned.indexOf('.');
+    if (dotIndex === -1) return cleaned;
+    return (
+      cleaned.slice(0, dotIndex + 1) +
+      cleaned.slice(dotIndex + 1).replace(/\./g, '')
+    );
+  };
+
   const openAddVehicle = () => {
     setEditingVehicle(null);
     setVName('');
     setVCapacity('');
-    setVRate('');
+    setVehicleErrors({});
+    setVehicleSubmitError(null);
     setVehicleModalVisible(true);
   };
 
@@ -491,43 +450,47 @@ export default function MastersScreen() {
     setEditingVehicle(v);
     setVName(v.name);
     setVCapacity(String(v.capacity_cft));
-    setVRate(String(v.rate_per_km));
+    setVehicleErrors({});
+    setVehicleSubmitError(null);
     setVehicleModalVisible(true);
   };
 
   const handleSaveVehicle = async () => {
+    if (isSavingMaster) return;
+    setVehicleSubmitError(null);
+
+    const nextErrors: Record<string, string> = {};
     if (!vName.trim()) {
-      Alert.alert('Required', 'Please enter vehicle name.');
-      return;
+      nextErrors.name = 'Please enter vehicle name.';
     }
     const cap = Number(vCapacity);
-    if (!vCapacity.trim() || isNaN(cap) || cap < 0) {
-      Alert.alert('Required', 'Please enter a valid capacity in CFT.');
-      return;
+    if (!vCapacity.trim() || isNaN(cap) || cap <= 0) {
+      nextErrors.capacity = 'Please enter a valid capacity in CFT.';
     }
-    const rate = Number(vRate);
-    if (!vRate.trim() || isNaN(rate) || rate < 0) {
-      Alert.alert('Required', 'Please enter a valid rate per km.');
+
+    if (Object.keys(nextErrors).length > 0) {
+      setVehicleErrors(nextErrors);
       return;
     }
 
-    if (isSavingMaster) return;
+    setVehicleErrors({});
     setIsSavingMaster(true);
     try {
       if (editingVehicle) {
         await updateVehicle(editingVehicle.vehicle_id, {
           name: vName.trim(),
           capacity_cft: cap,
-          rate_per_km: rate,
         });
       } else {
         await createVehicle({
           name: vName.trim(),
           capacity_cft: cap,
-          rate_per_km: rate,
+          rate_per_km: 0,
         });
       }
       setVehicleModalVisible(false);
+    } catch (err: any) {
+      setVehicleSubmitError(err?.message || 'Failed to save vehicle.');
     } finally {
       setIsSavingMaster(false);
     }
@@ -605,47 +568,71 @@ export default function MastersScreen() {
     return allStates.filter(st => st.toLowerCase().includes(q)).slice(0, 12);
   }, [csState, cityStateFilterStates]);
 
+  const clearCityFieldError = (field: string) => {
+    setCityErrors(prev => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (citySubmitError) setCitySubmitError(null);
+  };
+
   const openAddCityState = () => {
     setEditingCityState(null);
     setCsCity('');
     setCsState('');
+    setCityErrors({});
+    setCitySubmitError(null);
     setCityModalVisible(true);
   };
 
   const openEditCityState = (item: CityStateMaster) => {
     setEditingCityState(item);
-    setCsCity(item.city);
+    setCsCity(item.city.replace(/[^a-zA-Z ]/g, ''));
     setCsState(item.state);
+    setCityErrors({});
+    setCitySubmitError(null);
     setCityModalVisible(true);
   };
 
   const handleSaveCityState = async () => {
-    if (!csCity.trim()) {
-      Alert.alert('Required', 'Please enter city name.');
-      return;
+    if (isSavingMaster) return;
+    setCitySubmitError(null);
+
+    const nextErrors: Record<string, string> = {};
+    const cleanCity = csCity.trim();
+    if (!cleanCity) {
+      nextErrors.city = 'Please enter city name.';
+    } else if (!/^[a-zA-Z ]+$/.test(cleanCity)) {
+      nextErrors.city = 'City name should contain only letters.';
     }
     if (!csState.trim()) {
-      Alert.alert('Required', 'Please enter or select state name.');
+      nextErrors.state = 'Please enter or select state name.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setCityErrors(nextErrors);
       return;
     }
 
-    if (isSavingMaster) return;
+    setCityErrors({});
     setIsSavingMaster(true);
     try {
       if (editingCityState) {
         await updateCityState(editingCityState.city_id, {
-          city: csCity.trim(),
+          city: cleanCity,
           state: csState.trim(),
         });
       } else {
         await createCityState({
-          city: csCity.trim(),
+          city: cleanCity,
           state: csState.trim(),
         });
       }
       setCityModalVisible(false);
     } catch (err: any) {
-      Alert.alert('Duplicate or Error', err?.message || 'Unable to save city.');
+      setCitySubmitError(err?.message || 'Unable to save city.');
     } finally {
       setIsSavingMaster(false);
     }
@@ -675,16 +662,120 @@ export default function MastersScreen() {
     );
   };
 
+  // Filtered AddOns & Stats
+  const filteredAddons = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return liveAddons.filter(a => {
+      if (addonFilter === 'Active' && !a.active) return false;
+      if (addonFilter === 'Inactive' && a.active) return false;
+      if (!q) return true;
+      return (
+        a.title.toLowerCase().includes(q) ||
+        a.addon_id.toLowerCase().includes(q)
+      );
+    });
+  }, [liveAddons, searchQuery, addonFilter]);
+
+  const addonStats = useMemo(() => {
+    const active = liveAddons.filter(a => a.active).length;
+    return {
+      total: liveAddons.length,
+      active,
+      inactive: liveAddons.length - active,
+    };
+  }, [liveAddons]);
+
+  const clearAddonFieldError = (field: string) => {
+    setAddonErrors(prev => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (addonSubmitError) setAddonSubmitError(null);
+  };
+
+  const openAddAddon = () => {
+    if (!canEditMasters) return;
+    setEditingAddon(null);
+    setAddonTitle('');
+    setAddonErrors({});
+    setAddonSubmitError(null);
+    setAddonModalVisible(true);
+  };
+
+  const openEditAddon = (item: AddonMaster) => {
+    if (!canEditMasters) return;
+    setEditingAddon(item);
+    setAddonTitle(item.title);
+    setAddonErrors({});
+    setAddonSubmitError(null);
+    setAddonModalVisible(true);
+  };
+
+  const handleSaveAddon = async () => {
+    if (isSavingMaster) return;
+    setAddonSubmitError(null);
+
+    if (!addonTitle.trim()) {
+      setAddonErrors({ title: 'Please enter AddOn title.' });
+      return;
+    }
+
+    setAddonErrors({});
+    setIsSavingMaster(true);
+    try {
+      if (editingAddon) {
+        await updateAddon(editingAddon.addon_id, {
+          title: addonTitle.trim(),
+        });
+      } else {
+        await createAddon({
+          title: addonTitle.trim(),
+        });
+      }
+      setAddonModalVisible(false);
+    } catch (err: any) {
+      setAddonSubmitError(err?.message || 'Unable to save AddOn.');
+    } finally {
+      setIsSavingMaster(false);
+    }
+  };
+
+  const confirmDeleteAddon = (item: AddonMaster) => {
+    Alert.alert(
+      'Move AddOn to Trash',
+      superAdmin
+        ? `Soft delete ${item.title} (${item.addon_id})? You can restore or permanently delete it anytime from the Deleted tab.`
+        : `Soft delete ${item.title} (${item.addon_id})? It will be hidden from active lists. Only a Super Admin can restore or permanently delete it.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Soft Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await softDeleteAddon(item.addon_id);
+              showToast(`${item.title} moved to Trash.`);
+            } catch (err: any) {
+              Alert.alert('Not Allowed', err?.message || 'Unable to delete.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const handleRestoreDeletedRecord = async (row: DeletedRecordRow) => {
     try {
       if (row.kind === 'customer') {
         await restoreCustomer(row.id);
-      } else if (row.kind === 'inventory') {
-        await restoreInventoryItem(row.id);
       } else if (row.kind === 'vehicle') {
         await restoreVehicle(row.id);
-      } else {
+      } else if (row.kind === 'city') {
         await restoreCityState(row.id);
+      } else {
+        await restoreAddon(row.id);
       }
       showToast(`Restored ${row.title} to ${row.categoryLabel}.`);
     } catch (err: any) {
@@ -705,12 +796,12 @@ export default function MastersScreen() {
             try {
               if (row.kind === 'customer') {
                 await deleteCustomer(row.id);
-              } else if (row.kind === 'inventory') {
-                await deleteInventoryItem(row.id);
               } else if (row.kind === 'vehicle') {
                 await deleteVehicle(row.id);
-              } else {
+              } else if (row.kind === 'city') {
                 await deleteCityState(row.id);
+              } else {
+                await deleteAddon(row.id);
               }
               showToast(`Permanently deleted ${row.title}.`);
             } catch (err: any) {
@@ -748,11 +839,11 @@ export default function MastersScreen() {
               onPress={
                 activeTab === 'customers'
                   ? openAddCustomer
-                  : activeTab === 'inventory'
-                  ? openAddInventory
                   : activeTab === 'vehicles'
                   ? openAddVehicle
-                  : openAddCityState
+                  : activeTab === 'cities'
+                  ? openAddCityState
+                  : openAddAddon
               }
               activeOpacity={0.85}
             >
@@ -760,11 +851,11 @@ export default function MastersScreen() {
               <Text style={styles.addBtnText}>
                 {activeTab === 'customers'
                   ? 'Customer'
-                  : activeTab === 'inventory'
-                  ? 'Item'
                   : activeTab === 'vehicles'
                   ? 'Vehicle'
-                  : 'City'}
+                  : activeTab === 'cities'
+                  ? 'City'
+                  : 'AddOn'}
               </Text>
             </TouchableOpacity>
           )}
@@ -790,27 +881,6 @@ export default function MastersScreen() {
                 {customerStats.b2b}
               </Text>
               <Text style={styles.kpiLabel}>Corporate / B2B</Text>
-            </View>
-          </View>
-        ) : activeTab === 'inventory' ? (
-          <View style={styles.kpiRow}>
-            <View style={styles.kpiItem}>
-              <Text style={styles.kpiValue}>{inventoryStats.total}</Text>
-              <Text style={styles.kpiLabel}>Total Items</Text>
-            </View>
-            <View style={styles.kpiDivider} />
-            <View style={styles.kpiItem}>
-              <Text style={[styles.kpiValue, { color: '#34D399' }]}>
-                {inventoryStats.active}
-              </Text>
-              <Text style={styles.kpiLabel}>Active</Text>
-            </View>
-            <View style={styles.kpiDivider} />
-            <View style={styles.kpiItem}>
-              <Text style={[styles.kpiValue, { color: '#60A5FA' }]}>
-                {inventoryStats.totalVolume} CFT
-              </Text>
-              <Text style={styles.kpiLabel}>Total Volume</Text>
             </View>
           </View>
         ) : activeTab === 'vehicles' ? (
@@ -855,6 +925,27 @@ export default function MastersScreen() {
               <Text style={styles.kpiLabel}>States / UTs</Text>
             </View>
           </View>
+        ) : activeTab === 'addons' ? (
+          <View style={styles.kpiRow}>
+            <View style={styles.kpiItem}>
+              <Text style={styles.kpiValue}>{addonStats.total}</Text>
+              <Text style={styles.kpiLabel}>Total AddOns</Text>
+            </View>
+            <View style={styles.kpiDivider} />
+            <View style={styles.kpiItem}>
+              <Text style={[styles.kpiValue, { color: '#34D399' }]}>
+                {addonStats.active}
+              </Text>
+              <Text style={styles.kpiLabel}>Active</Text>
+            </View>
+            <View style={styles.kpiDivider} />
+            <View style={styles.kpiItem}>
+              <Text style={[styles.kpiValue, { color: '#94A3B8' }]}>
+                {addonStats.inactive}
+              </Text>
+              <Text style={styles.kpiLabel}>Inactive</Text>
+            </View>
+          </View>
         ) : (
           <View style={styles.kpiRow}>
             <View style={styles.kpiItem}>
@@ -866,9 +957,9 @@ export default function MastersScreen() {
             <View style={styles.kpiDivider} />
             <View style={styles.kpiItem}>
               <Text style={styles.kpiValue}>
-                {deletedCustomers.length + deletedInventory.length}
+                {deletedCustomers.length + deletedAddons.length}
               </Text>
-              <Text style={styles.kpiLabel}>Cust / Inv</Text>
+              <Text style={styles.kpiLabel}>Cust / AddOns</Text>
             </View>
             <View style={styles.kpiDivider} />
             <View style={styles.kpiItem}>
@@ -888,12 +979,12 @@ export default function MastersScreen() {
             placeholder={
               activeTab === 'customers'
                 ? 'Search name, mobile, GST, company, city...'
-                : activeTab === 'inventory'
-                ? 'Search item name, ID, or volume (CFT)...'
                 : activeTab === 'vehicles'
                 ? 'Search vehicle name, ID, CFT, or rate/km...'
                 : activeTab === 'cities'
                 ? 'Search city, state, or ID...'
+                : activeTab === 'addons'
+                ? 'Search addon title or ID...'
                 : 'Search deleted items, ID, or deleted by...'
             }
             placeholderTextColor="#94A3B8"
@@ -939,33 +1030,6 @@ export default function MastersScreen() {
               ]}
             >
               Customers ({liveCustomers.length})
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.statusChip,
-              activeTab === 'inventory' && styles.statusChipActive,
-            ]}
-            onPress={() => {
-              setActiveTab('inventory');
-              setSearchQuery('');
-            }}
-          >
-            <MaterialCommunityIcons
-              name="package-variant-closed"
-              size={14}
-              color={
-                activeTab === 'inventory' ? Colors.white : Colors.textSecondary
-              }
-            />
-            <Text
-              style={[
-                styles.statusChipText,
-                activeTab === 'inventory' && styles.statusChipTextActive,
-              ]}
-            >
-              Inventory ({liveInventory.length})
             </Text>
           </TouchableOpacity>
 
@@ -1023,6 +1087,33 @@ export default function MastersScreen() {
             </Text>
           </TouchableOpacity>
 
+          <TouchableOpacity
+            style={[
+              styles.statusChip,
+              activeTab === 'addons' && styles.statusChipActive,
+            ]}
+            onPress={() => {
+              setActiveTab('addons');
+              setSearchQuery('');
+            }}
+          >
+            <Ionicons
+              name="sparkles-outline"
+              size={14}
+              color={
+                activeTab === 'addons' ? Colors.white : Colors.textSecondary
+              }
+            />
+            <Text
+              style={[
+                styles.statusChipText,
+                activeTab === 'addons' && styles.statusChipTextActive,
+              ]}
+            >
+              AddOns ({liveAddons.length})
+            </Text>
+          </TouchableOpacity>
+
           {superAdmin && (
             <TouchableOpacity
               style={[
@@ -1058,6 +1149,14 @@ export default function MastersScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isSyncing}
+            onRefresh={handleSyncData}
+            tintColor={Colors.brandBlue}
+            colors={[Colors.brandBlue]}
+          />
+        }
       >
         {toastMsg && (
           <View style={styles.toastBanner}>
@@ -1069,6 +1168,36 @@ export default function MastersScreen() {
             <Text style={styles.toastText}>{toastMsg}</Text>
           </View>
         )}
+
+        {/* List View Header with Data Sync */}
+        <View style={styles.listHeaderRow}>
+          <Text style={styles.listHeaderTitle}>
+            {activeTab === 'customers'
+              ? `Customers (${filteredCustomers.length})`
+              : activeTab === 'vehicles'
+              ? `Vehicles (${filteredVehicles.length})`
+              : activeTab === 'cities'
+              ? `City & State (${filteredCityStates.length})`
+              : activeTab === 'addons'
+              ? `AddOns (${filteredAddons.length})`
+              : `Deleted Records (${filteredDeletedRecords.length})`}
+          </Text>
+          <TouchableOpacity
+            style={styles.refreshPillBtn}
+            onPress={handleSyncData}
+            disabled={isSyncing}
+            activeOpacity={0.8}
+          >
+            {isSyncing ? (
+              <ActivityIndicator size="small" color={Colors.brandBlue} />
+            ) : (
+              <Ionicons name="refresh" size={14} color={Colors.brandBlue} />
+            )}
+            <Text style={styles.refreshPillText}>
+              {isSyncing ? 'Syncing...' : 'Sync Data'}
+            </Text>
+          </TouchableOpacity>
+        </View>
 
         {/* Filter Chips */}
         <ScrollView
@@ -1082,18 +1211,18 @@ export default function MastersScreen() {
             : activeTab === 'cities'
             ? ['All', 'Active', 'Inactive', ...cityStateFilterStates]
             : activeTab === 'deleted'
-            ? ['All', 'Customers', 'Inventory', 'Vehicles', 'City & State']
+            ? ['All', 'Customers', 'Vehicles', 'City & State', 'AddOns']
             : ['All', 'Active', 'Inactive']
           ).map(chip => {
             const selected =
               activeTab === 'customers'
                 ? customerFilter === chip
-                : activeTab === 'inventory'
-                ? inventoryFilter === chip
                 : activeTab === 'vehicles'
                 ? vehicleFilter === chip
                 : activeTab === 'cities'
                 ? cityFilter === chip
+                : activeTab === 'addons'
+                ? addonFilter === chip
                 : deletedFilter === chip;
             return (
               <TouchableOpacity
@@ -1102,12 +1231,12 @@ export default function MastersScreen() {
                 onPress={() =>
                   activeTab === 'customers'
                     ? setCustomerFilter(chip)
-                    : activeTab === 'inventory'
-                    ? setInventoryFilter(chip)
                     : activeTab === 'vehicles'
                     ? setVehicleFilter(chip)
                     : activeTab === 'cities'
                     ? setCityFilter(chip)
+                    : activeTab === 'addons'
+                    ? setAddonFilter(chip)
                     : setDeletedFilter(chip as DeletedCategoryFilter)
                 }
               >
@@ -1282,120 +1411,6 @@ export default function MastersScreen() {
             })
           ))}
 
-        {/* INVENTORY LIST */}
-        {activeTab === 'inventory' &&
-          (filteredInventory.length === 0 ? (
-            <View style={styles.emptyBox}>
-              <MaterialCommunityIcons
-                name="package-variant"
-                size={40}
-                color={Colors.textMuted}
-              />
-              <Text style={styles.emptyTitle}>No inventory items found</Text>
-              <Text style={styles.emptySub}>
-                Try adjusting your search or tap "+ Item" to add a new item.
-              </Text>
-            </View>
-          ) : (
-            filteredInventory.map(item => (
-              <View key={item.item_id} style={styles.card}>
-                <View style={styles.cardHeader}>
-                  <View style={{ flex: 1 }}>
-                    <View style={styles.titleRow}>
-                      <Text style={styles.cardTitle}>{item.name}</Text>
-                      <Text style={styles.idTag}>{item.item_id}</Text>
-                    </View>
-                  </View>
-                  <View style={styles.badgeCol}>
-                    <View
-                      style={[
-                        styles.statusBadge,
-                        {
-                          backgroundColor: item.active
-                            ? Colors.emeraldLight
-                            : Colors.surfaceMuted,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusBadgeText,
-                          {
-                            color: item.active
-                              ? Colors.emeraldDark
-                              : Colors.textSecondary,
-                          },
-                        ]}
-                      >
-                        {item.active ? 'Active' : 'Inactive'}
-                      </Text>
-                    </View>
-                  </View>
-                </View>
-
-                <View style={styles.metaRow}>
-                  <View style={styles.ratePill}>
-                    <Text style={styles.ratePillText}>
-                      Volume: {item.volume_cft} CFT
-                    </Text>
-                  </View>
-                </View>
-
-                {canEditMasters && (
-                  <View style={styles.cardActions}>
-                    <TouchableOpacity
-                      style={styles.actionBtn}
-                      onPress={() => openEditInventory(item)}
-                    >
-                      <Ionicons
-                        name="create-outline"
-                        size={15}
-                        color={Colors.brandBlue}
-                      />
-                      <Text style={styles.actionBtnText}>Edit</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.actionBtn}
-                      onPress={() => toggleInventoryActive(item.item_id)}
-                    >
-                      <Ionicons
-                        name={
-                          item.active
-                            ? 'pause-circle-outline'
-                            : 'play-circle-outline'
-                        }
-                        size={15}
-                        color={Colors.amberDark}
-                      />
-                      <Text
-                        style={[styles.actionBtnText, { color: Colors.amberDark }]}
-                      >
-                        {item.active ? 'Deactivate' : 'Activate'}
-                      </Text>
-                    </TouchableOpacity>
-                    {allowSoftDelete && (
-                      <TouchableOpacity
-                        style={styles.actionBtn}
-                        onPress={() => confirmDeleteInventory(item)}
-                      >
-                        <Ionicons
-                          name="trash-outline"
-                          size={15}
-                          color={Colors.roseDark}
-                        />
-                        <Text
-                          style={[styles.actionBtnText, { color: Colors.roseDark }]}
-                        >
-                          {superAdmin ? 'Trash' : 'Soft Delete'}
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                )}
-              </View>
-            ))
-          ))}
-
         {/* VEHICLE MASTER LIST */}
         {activeTab === 'vehicles' &&
           (filteredVehicles.length === 0 ? (
@@ -1407,7 +1422,7 @@ export default function MastersScreen() {
               />
               <Text style={styles.emptyTitle}>No Vehicles Found</Text>
               <Text style={styles.emptySub}>
-                Add a vehicle type with capacity (CFT) and rate per km.
+                Add a vehicle type with capacity (CFT).
               </Text>
             </View>
           ) : (
@@ -1416,7 +1431,6 @@ export default function MastersScreen() {
                 <View style={styles.titleRow}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.cardTitle}>{v.name}</Text>
-                    <Text style={styles.emptySub}>{v.vehicle_id}</Text>
                   </View>
                   <View
                     style={[
@@ -1447,11 +1461,6 @@ export default function MastersScreen() {
                   <View style={styles.ratePill}>
                     <Text style={styles.ratePillText}>
                       Capacity: {v.capacity_cft} CFT
-                    </Text>
-                  </View>
-                  <View style={styles.ratePill}>
-                    <Text style={styles.ratePillText}>
-                      Rate: ₹{v.rate_per_km}/km
                     </Text>
                   </View>
                 </View>
@@ -1624,6 +1633,113 @@ export default function MastersScreen() {
             ))
           ))}
 
+        {/* ADDONS MASTER LIST */}
+        {activeTab === 'addons' &&
+          (filteredAddons.length === 0 ? (
+            <View style={styles.emptyBox}>
+              <Ionicons
+                name="sparkles-outline"
+                size={42}
+                color={Colors.textMuted}
+              />
+              <Text style={styles.emptyTitle}>No AddOns Found</Text>
+              <Text style={styles.emptySub}>
+                Try adjusting your search or tap "+ AddOn" to add a new addon
+                service.
+              </Text>
+            </View>
+          ) : (
+            filteredAddons.map(item => (
+              <View key={item.addon_id} style={styles.card}>
+                <View style={styles.cardHeader}>
+                  <View style={{ flex: 1 }}>
+                    <View style={styles.titleRow}>
+                      <Text style={styles.cardTitle}>{item.title}</Text>
+                      <Text style={styles.idTag}>{item.addon_id}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.badgeCol}>
+                    <View
+                      style={[
+                        styles.statusBadge,
+                        {
+                          backgroundColor: item.active
+                            ? Colors.emeraldLight
+                            : Colors.surfaceMuted,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.statusBadgeText,
+                          {
+                            color: item.active
+                              ? Colors.emeraldDark
+                              : Colors.textSecondary,
+                          },
+                        ]}
+                      >
+                        {item.active ? 'Active' : 'Inactive'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                {canEditMasters && (
+                  <View style={styles.cardActions}>
+                    <TouchableOpacity
+                      style={styles.actionBtn}
+                      onPress={() => openEditAddon(item)}
+                    >
+                      <Ionicons
+                        name="create-outline"
+                        size={15}
+                        color={Colors.brandBlue}
+                      />
+                      <Text style={styles.actionBtnText}>Edit</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.actionBtn}
+                      onPress={() => toggleAddonActive(item.addon_id)}
+                    >
+                      <Ionicons
+                        name={
+                          item.active
+                            ? 'pause-circle-outline'
+                            : 'play-circle-outline'
+                        }
+                        size={15}
+                        color={Colors.amberDark}
+                      />
+                      <Text
+                        style={[styles.actionBtnText, { color: Colors.amberDark }]}
+                      >
+                        {item.active ? 'Deactivate' : 'Activate'}
+                      </Text>
+                    </TouchableOpacity>
+                    {allowSoftDelete && (
+                      <TouchableOpacity
+                        style={styles.actionBtn}
+                        onPress={() => confirmDeleteAddon(item)}
+                      >
+                        <Ionicons
+                          name="trash-outline"
+                          size={15}
+                          color={Colors.roseDark}
+                        />
+                        <Text
+                          style={[styles.actionBtnText, { color: Colors.roseDark }]}
+                        >
+                          {superAdmin ? 'Trash' : 'Soft Delete'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                )}
+              </View>
+            ))
+          ))}
+
         {/* SUPER ADMIN DELETED / TRASH VIEW */}
         {superAdmin && activeTab === 'deleted' && (
           <>
@@ -1730,72 +1846,6 @@ export default function MastersScreen() {
         onClose={() => setCustomerModalVisible(false)}
       />
 
-      {/* INVENTORY ADD/EDIT MODAL */}
-      <Modal
-        visible={inventoryModalVisible}
-        animationType="slide"
-        transparent
-        statusBarTranslucent
-        onRequestClose={() => setInventoryModalVisible(false)}
-      >
-        <KeyboardAvoidingView
-          behavior="padding"
-          style={styles.modalOverlay}
-        >
-          <View
-            style={[
-              styles.modalCard,
-              { paddingBottom: Math.max(insets.bottom, 20) + 12 },
-            ]}
-          >
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                {editingItem ? 'Edit Inventory Item' : 'New Inventory Item'}
-              </Text>
-              <TouchableOpacity onPress={() => setInventoryModalVisible(false)}>
-                <Ionicons name="close" size={22} color={Colors.textSecondary} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-            >
-              <Text style={styles.fieldLabel}>Item Name *</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. Sofa 3-Seater"
-                value={iName}
-                onChangeText={setIName}
-              />
-
-              <Text style={styles.fieldLabel}>Volume (CFT) *</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. 45"
-                keyboardType="decimal-pad"
-                value={iVolume}
-                onChangeText={setIVolume}
-              />
-
-              <TouchableOpacity
-                style={[styles.saveBtn, isSavingMaster && { opacity: 0.75 }]}
-                onPress={handleSaveInventory}
-                disabled={isSavingMaster}
-              >
-                {isSavingMaster ? (
-                  <LoadingDots color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.saveBtnText}>
-                    {editingItem ? 'Update Item' : 'Save Item'}
-                  </Text>
-                )}
-              </TouchableOpacity>
-            </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
       {/* VEHICLE ADD/EDIT MODAL */}
       <Modal
         visible={vehicleModalVisible}
@@ -1829,32 +1879,50 @@ export default function MastersScreen() {
             >
               <Text style={styles.fieldLabel}>Vehicle Name *</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, vehicleErrors.name && styles.inputError]}
                 value={vName}
-                onChangeText={setVName}
+                onChangeText={text => {
+                  setVName(text);
+                  clearVehicleFieldError('name');
+                }}
                 placeholder="e.g. 14 Ft Truck, Tata Ace / 1 Ton"
                 placeholderTextColor={Colors.textMuted}
               />
+              {vehicleErrors.name && (
+                <Text style={styles.errorText}>{vehicleErrors.name}</Text>
+              )}
 
               <Text style={styles.fieldLabel}>Capacity (CFT) *</Text>
               <TextInput
-                style={styles.input}
+                style={[
+                  styles.input,
+                  vehicleErrors.capacity && styles.inputError,
+                ]}
                 value={vCapacity}
-                onChangeText={setVCapacity}
+                onChangeText={text => {
+                  setVCapacity(sanitizeDecimalInput(text));
+                  clearVehicleFieldError('capacity');
+                }}
                 placeholder="e.g. 550"
-                keyboardType="numeric"
+                keyboardType="decimal-pad"
                 placeholderTextColor={Colors.textMuted}
               />
+              {vehicleErrors.capacity && (
+                <Text style={styles.errorText}>{vehicleErrors.capacity}</Text>
+              )}
 
-              <Text style={styles.fieldLabel}>Default Rate per Km (₹) *</Text>
-              <TextInput
-                style={styles.input}
-                value={vRate}
-                onChangeText={setVRate}
-                placeholder="e.g. 22"
-                keyboardType="numeric"
-                placeholderTextColor={Colors.textMuted}
-              />
+              {vehicleSubmitError && (
+                <View style={styles.submitErrorBanner}>
+                  <Ionicons
+                    name="alert-circle"
+                    size={16}
+                    color={Colors.roseDark}
+                  />
+                  <Text style={styles.submitErrorText}>
+                    {vehicleSubmitError}
+                  </Text>
+                </View>
+              )}
 
               <TouchableOpacity
                 style={[styles.saveBtn, isSavingMaster && { opacity: 0.75 }]}
@@ -1907,21 +1975,33 @@ export default function MastersScreen() {
             >
               <Text style={styles.fieldLabel}>City Name *</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, cityErrors.city && styles.inputError]}
                 value={csCity}
-                onChangeText={setCsCity}
+                onChangeText={text => {
+                  setCsCity(text.replace(/[^a-zA-Z ]/g, ''));
+                  clearCityFieldError('city');
+                }}
                 placeholder="e.g. Coimbatore, Chennai, Bengaluru"
                 placeholderTextColor={Colors.textMuted}
               />
+              {cityErrors.city && (
+                <Text style={styles.errorText}>{cityErrors.city}</Text>
+              )}
 
               <Text style={styles.fieldLabel}>State / Union Territory *</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, cityErrors.state && styles.inputError]}
                 value={csState}
-                onChangeText={setCsState}
+                onChangeText={text => {
+                  setCsState(text);
+                  clearCityFieldError('state');
+                }}
                 placeholder="e.g. Tamil Nadu, Karnataka"
                 placeholderTextColor={Colors.textMuted}
               />
+              {cityErrors.state && (
+                <Text style={styles.errorText}>{cityErrors.state}</Text>
+              )}
 
               <Text style={styles.fieldLabel}>Quick Select State</Text>
               <View style={styles.chipWrap}>
@@ -1935,7 +2015,10 @@ export default function MastersScreen() {
                         styles.modalChip,
                         active && styles.modalChipActive,
                       ]}
-                      onPress={() => setCsState(st)}
+                      onPress={() => {
+                        setCsState(st);
+                        clearCityFieldError('state');
+                      }}
                     >
                       <Text
                         style={[
@@ -1950,6 +2033,17 @@ export default function MastersScreen() {
                 })}
               </View>
 
+              {citySubmitError && (
+                <View style={styles.submitErrorBanner}>
+                  <Ionicons
+                    name="alert-circle"
+                    size={16}
+                    color={Colors.roseDark}
+                  />
+                  <Text style={styles.submitErrorText}>{citySubmitError}</Text>
+                </View>
+              )}
+
               <TouchableOpacity
                 style={[styles.saveBtn, isSavingMaster && { opacity: 0.75 }]}
                 onPress={handleSaveCityState}
@@ -1960,6 +2054,81 @@ export default function MastersScreen() {
                 ) : (
                   <Text style={styles.saveBtnText}>
                     {editingCityState ? 'Update City' : 'Save City'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* ADDONS ADD/EDIT MODAL */}
+      <Modal
+        visible={addonModalVisible}
+        animationType="slide"
+        transparent
+        statusBarTranslucent
+        onRequestClose={() => setAddonModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior="padding"
+          style={styles.modalOverlay}
+        >
+          <View
+            style={[
+              styles.modalCard,
+              { paddingBottom: Math.max(insets.bottom, 20) + 12 },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {editingAddon ? 'Edit AddOn' : 'New AddOn'}
+              </Text>
+              <TouchableOpacity onPress={() => setAddonModalVisible(false)}>
+                <Ionicons name="close" size={22} color={Colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <Text style={styles.fieldLabel}>Title *</Text>
+              <TextInput
+                style={[styles.input, addonErrors.title && styles.inputError]}
+                value={addonTitle}
+                onChangeText={text => {
+                  setAddonTitle(text);
+                  clearAddonFieldError('title');
+                }}
+                placeholder="e.g. AC Carton, TV Carton, Bubble Wrap"
+                placeholderTextColor={Colors.textMuted}
+              />
+              {addonErrors.title && (
+                <Text style={styles.errorText}>{addonErrors.title}</Text>
+              )}
+
+              {addonSubmitError && (
+                <View style={styles.submitErrorBanner}>
+                  <Ionicons
+                    name="alert-circle"
+                    size={16}
+                    color={Colors.roseDark}
+                  />
+                  <Text style={styles.submitErrorText}>{addonSubmitError}</Text>
+                </View>
+              )}
+
+              <TouchableOpacity
+                style={[styles.saveBtn, isSavingMaster && { opacity: 0.75 }]}
+                onPress={handleSaveAddon}
+                disabled={isSavingMaster}
+              >
+                {isSavingMaster ? (
+                  <LoadingDots color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.saveBtnText}>
+                    {editingAddon ? 'Update AddOn' : 'Save AddOn'}
                   </Text>
                 )}
               </TouchableOpacity>
@@ -2556,5 +2725,62 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
     color: Colors.white,
+  },
+  inputError: {
+    borderColor: Colors.rose,
+    backgroundColor: '#FFF5F5',
+  },
+  errorText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.roseDark,
+    marginTop: 4,
+  },
+  submitErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.roseLight,
+    borderWidth: 1,
+    borderColor: Colors.rose,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 14,
+  },
+  submitErrorText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.roseDark,
+  },
+  listHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+    gap: 8,
+  },
+  listHeaderTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+    flex: 1,
+  },
+  refreshPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.brandBlueLight,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: Colors.brandBlueSoft,
+  },
+  refreshPillText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: Colors.brandBlue,
   },
 });

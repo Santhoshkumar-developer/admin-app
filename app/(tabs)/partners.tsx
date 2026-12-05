@@ -204,14 +204,12 @@ export default function PartnersManagementScreen() {
 
           {canManagePartners() ? (
             <TouchableOpacity
-              style={styles.onboardPillBtn}
+              style={styles.createPartnerBtn}
               onPress={() => router.push('/partners/onboard')}
               activeOpacity={0.85}
             >
-              <Text style={styles.onboardPillText}>Onboard</Text>
-              <View style={styles.onboardPillCircle}>
-                <Ionicons name="add" size={14} color={Colors.navyDeep} />
-              </View>
+              <Ionicons name="add" size={18} color={Colors.navyDeep} />
+              <Text style={styles.createPartnerBtnText}>New</Text>
             </TouchableOpacity>
           ) : (
             <View style={{ width: 38 }} />
@@ -529,28 +527,19 @@ const styles = StyleSheet.create({
     color: Colors.white,
     letterSpacing: -0.2,
   },
-  onboardPillBtn: {
+  createPartnerBtn: {
+    backgroundColor: Colors.amberGold,
+    borderRadius: 8,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: Colors.amberGold,
-    borderRadius: 999,
-    paddingLeft: 12,
-    paddingRight: 4,
-    paddingVertical: 4,
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
   },
-  onboardPillText: {
+  createPartnerBtnText: {
     fontSize: 12,
     fontWeight: '800',
     color: Colors.navyDeep,
-  },
-  onboardPillCircle: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: Colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   kpiRow: {
     flexDirection: 'row',

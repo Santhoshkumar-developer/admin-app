@@ -12,7 +12,6 @@ import {
   OrderType,
   ContactPerson,
   MaterialToTake,
-  WalletTransaction,
   OrderModification,
   PartnerBusinessType,
   OnboardingStatus,
@@ -20,9 +19,9 @@ import {
   DocumentVerificationStatus,
   CustomerMaster,
   CustomerType,
-  InventoryItem,
   VehicleMaster,
   CityStateMaster,
+  AddonMaster,
 } from '../types/models';
 import { SEED_CITY_STATES } from '../data/indianCitiesStates';
 import {
@@ -55,12 +54,11 @@ interface PersistedDbState {
   admins: AdminUser[];
   vendors: VendorProfile[];
   orders: Order[];
-  transactions: WalletTransaction[];
   modifications: Record<string, OrderModification>;
   customers?: CustomerMaster[];
-  inventory?: InventoryItem[];
   vehicles?: VehicleMaster[];
   cityStates?: CityStateMaster[];
+  addons?: AddonMaster[];
 }
 
 export interface CreateOrderInput {
@@ -76,8 +74,14 @@ export interface CreateOrderInput {
   amount_to_collect?: number;
   supervisor_name?: string | null;
   pickup_address?: string;
+  pickup_city?: string;
+  pickup_state?: string;
+  pickup_pincode?: string;
   pickup_meta?: string;
   drop_address?: string;
+  drop_city?: string;
+  drop_state?: string;
+  drop_pincode?: string;
   drop_meta?: string;
 
   // New Dedicated Order Types (Screenshots 1 & 2)
@@ -100,6 +104,10 @@ export interface CreateOrderInput {
 
   // Packers & Movers Specific
   survey_file_name?: string;
+  inventory_pdf_url?: string;
+  inventory_pdf_drive_id?: string;
+  inventory_pdf_folder_url?: string;
+  inventory_pdf_size?: number;
   materials_to_take?: MaterialToTake[];
   packing_type?: string;
   addon_services?: string[];
@@ -134,21 +142,11 @@ export interface OnboardPartnerInput {
   tier?: string;
   active?: boolean;
   enable_login_immediately?: boolean;
-  wallet_balance?: number;
   security_deposit_required?: number;
   security_deposit_paid?: number;
   support_phone?: string;
   initial_otp?: string;
   onboarding_status?: OnboardingStatus;
-}
-
-export interface CreateTransactionInput {
-  vendor_id: string;
-  type: 'Debited' | 'Credited';
-  amount: number;
-  reason_code: string;
-  booking_ref: string;
-  title?: string;
 }
 
 export interface CreateAdminInput {
@@ -174,12 +172,6 @@ export interface CreateCustomerInput {
   notes?: string;
 }
 
-export interface CreateInventoryInput {
-  name: string;
-  volume_cft: number;
-  active?: boolean;
-}
-
 export interface CreateVehicleInput {
   name: string;
   capacity_cft: number;
@@ -190,6 +182,11 @@ export interface CreateVehicleInput {
 export interface CreateCityStateInput {
   city: string;
   state: string;
+  active?: boolean;
+}
+
+export interface CreateAddonInput {
+  title: string;
   active?: boolean;
 }
 
@@ -209,12 +206,11 @@ export interface AdminAppState {
   admins: AdminUser[];
   vendors: VendorProfile[];
   orders: Order[];
-  transactions: WalletTransaction[];
   modifications: Record<string, OrderModification>;
   customers: CustomerMaster[];
-  inventory: InventoryItem[];
   vehicles: VehicleMaster[];
   cityStates: CityStateMaster[];
+  addons: AddonMaster[];
   accountSettings: AccountSettingsPayload;
   dataSource: 'google_sheets_live' | 'google_sheets_mirror';
   lastSyncedAt: string | null;
@@ -224,7 +220,6 @@ export interface AdminAppState {
   // Role Permission Checks
   isSuperAdmin: () => boolean;
   canManageOrders: () => boolean;
-  canManageWallet: () => boolean;
   canManagePartners: () => boolean;
   canManageMasters: () => boolean;
   canSoftDelete: () => boolean;
@@ -290,10 +285,7 @@ export interface AdminAppState {
   deleteOrder: (bookingId: string) => Promise<void>;
   saveOrderModification: (bookingId: string, mod: OrderModification) => Promise<void>;
 
-  // Wallet & Ledger Actions
-  createWalletTransaction: (input: CreateTransactionInput) => Promise<WalletTransaction>;
-  issueOrderDelayPenalty: (bookingId: string) => Promise<WalletTransaction>;
-  settleOrderPayout: (bookingId: string) => Promise<WalletTransaction>;
+  // Partner Deposit Actions
   updatePartnerDeposit: (vendorId: string, required: number, paid: number) => Promise<void>;
 
   // Admin Users with Roles Actions
@@ -310,14 +302,6 @@ export interface AdminAppState {
   restoreCustomer: (customerId: string) => Promise<void>;
   deleteCustomer: (customerId: string) => Promise<void>;
 
-  // Inventory Master Actions
-  createInventoryItem: (input: CreateInventoryInput) => Promise<InventoryItem>;
-  updateInventoryItem: (itemId: string, updates: Partial<InventoryItem>) => Promise<void>;
-  toggleInventoryActive: (itemId: string) => Promise<void>;
-  softDeleteInventoryItem: (itemId: string) => Promise<void>;
-  restoreInventoryItem: (itemId: string) => Promise<void>;
-  deleteInventoryItem: (itemId: string) => Promise<void>;
-
   // Vehicle Master Actions
   createVehicle: (input: CreateVehicleInput) => Promise<VehicleMaster>;
   updateVehicle: (vehicleId: string, updates: Partial<VehicleMaster>) => Promise<void>;
@@ -333,6 +317,14 @@ export interface AdminAppState {
   softDeleteCityState: (cityId: string) => Promise<void>;
   restoreCityState: (cityId: string) => Promise<void>;
   deleteCityState: (cityId: string) => Promise<void>;
+
+  // AddOns Master Actions
+  createAddon: (input: CreateAddonInput) => Promise<AddonMaster>;
+  updateAddon: (addonId: string, updates: Partial<AddonMaster>) => Promise<void>;
+  toggleAddonActive: (addonId: string) => Promise<void>;
+  softDeleteAddon: (addonId: string) => Promise<void>;
+  restoreAddon: (addonId: string) => Promise<void>;
+  deleteAddon: (addonId: string) => Promise<void>;
 }
 
 function formatNowDisplayDate(): string {
@@ -371,12 +363,11 @@ async function persistDbState(state: PersistedDbState) {
       admins: state.admins,
       vendors: state.vendors,
       orders: state.orders,
-      transactions: state.transactions,
       modifications: state.modifications,
       customers: state.customers ?? current.customers,
-      inventory: state.inventory ?? current.inventory,
       vehicles: state.vehicles ?? current.vehicles,
       cityStates: state.cityStates ?? current.cityStates,
+      addons: state.addons ?? current.addons,
     };
     await AsyncStorage.setItem(STORAGE_KEY_DB_STATE, JSON.stringify(merged));
   } catch {
@@ -396,12 +387,11 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
   admins: [],
   vendors: [],
   orders: [],
-  transactions: [],
   modifications: {},
   customers: [],
-  inventory: [],
   vehicles: [],
   cityStates: SEED_CITY_STATES,
+  addons: [],
   accountSettings: {
     businessName: '',
     logoLabel: 'packersolutions-logo.png',
@@ -424,13 +414,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     const role = get().currentAdmin.role;
     return (
       role === 'Super Admin' || role === 'Admin' || role === 'Dispatch Manager'
-    );
-  },
-
-  canManageWallet: () => {
-    const role = get().currentAdmin.role;
-    return (
-      role === 'Super Admin' || role === 'Admin' || role === 'Finance Admin'
     );
   },
 
@@ -480,15 +463,9 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
             admins: Array.isArray(parsedDb.admins) ? parsedDb.admins : [],
             vendors: Array.isArray(parsedDb.vendors) ? parsedDb.vendors : [],
             orders: Array.isArray(parsedDb.orders) ? parsedDb.orders : [],
-            transactions: Array.isArray(parsedDb.transactions)
-              ? parsedDb.transactions
-              : [],
             modifications: parsedDb.modifications || {},
             customers: Array.isArray(parsedDb.customers)
               ? parsedDb.customers
-              : [],
-            inventory: Array.isArray(parsedDb.inventory)
-              ? parsedDb.inventory
               : [],
             vehicles: Array.isArray(parsedDb.vehicles) ? parsedDb.vehicles : [],
             cityStates:
@@ -496,6 +473,7 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
               parsedDb.cityStates.length > 0
                 ? parsedDb.cityStates
                 : SEED_CITY_STATES,
+            addons: Array.isArray(parsedDb.addons) ? parsedDb.addons : [],
           });
         } catch {
           // Ignore corrupted cache; live sync will populate state
@@ -806,16 +784,17 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
             ? get().cityStates
             : SEED_CITY_STATES;
 
+      const resolvedAddons = Array.isArray(payload.addons) ? payload.addons : [];
+
       const nextState: PersistedDbState = {
         admins: payload.admins,
         vendors: payload.vendors,
         orders: payload.orders,
-        transactions: payload.transactions,
         modifications: payload.modifications,
         customers: payload.customers,
-        inventory: payload.inventory,
         vehicles: payload.vehicles,
         cityStates: resolvedCityStates,
+        addons: resolvedAddons,
       };
 
       await persistDbState(nextState);
@@ -945,10 +924,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       vendors,
       admins,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       currentAdmin,
       customApiUrl,
@@ -1023,7 +1000,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       active: isActive,
       is_activated: isActive,
       tier: input.tier || 'Bronze Vendor',
-      wallet_balance: Number(input.wallet_balance) || 0,
       security_deposit_required:
         Number(input.security_deposit_required) || 30000,
       security_deposit_paid: Number(input.security_deposit_paid) || 0,
@@ -1049,10 +1025,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors: nextVendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
     });
     await postAdminSheetMutation(
@@ -1197,10 +1171,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       vendors,
       admins,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       customApiUrl,
     } = get();
@@ -1252,10 +1224,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors: nextVendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
     });
     const updated = nextVendors.find(v => v.vendor_id === vendorId);
@@ -1359,7 +1329,7 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
   },
 
   createOrder: async (input: CreateOrderInput) => {
-    const { orders, admins, vendors, transactions, modifications, customApiUrl } =
+    const { orders, admins, vendors, modifications, customApiUrl } =
       get();
     const randomDigits = Math.floor(10000000 + Math.random() * 90000000);
     const bookingId =
@@ -1396,8 +1366,14 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
           ? input.supervisor_name.trim()
           : null,
       pickup_address: input.pickup_address?.trim() || '',
+      pickup_city: input.pickup_city?.trim() || undefined,
+      pickup_state: input.pickup_state?.trim() || undefined,
+      pickup_pincode: input.pickup_pincode?.trim() || undefined,
       pickup_meta: input.pickup_meta?.trim() || '1 | Lift Present | 20 Meters',
       drop_address: input.drop_address?.trim() || '',
+      drop_city: input.drop_city?.trim() || undefined,
+      drop_state: input.drop_state?.trim() || undefined,
+      drop_pincode: input.drop_pincode?.trim() || undefined,
       drop_meta: input.drop_meta?.trim() || '2 | Lift Present | 20 Meters',
       has_modification: false,
 
@@ -1422,7 +1398,11 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       transport_charges: Number(input.transport_charges) || 0,
 
       // Packers & Movers Specific
-      survey_file_name: input.survey_file_name || 'Customer_Survey_List.pdf',
+      survey_file_name: input.survey_file_name || '',
+      inventory_pdf_url: input.inventory_pdf_url || '',
+      inventory_pdf_drive_id: input.inventory_pdf_drive_id || '',
+      inventory_pdf_folder_url: input.inventory_pdf_folder_url || '',
+      inventory_pdf_size: input.inventory_pdf_size,
       materials_to_take: input.materials_to_take || [],
       packing_type: input.packing_type || 'Triple Layer Packing (Bubble + Cotton + Stretch)',
       addon_services: input.addon_services || [],
@@ -1438,7 +1418,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders: nextOrders,
-      transactions,
       modifications,
     });
     await postAdminSheetMutation(
@@ -1449,7 +1428,7 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
   },
 
   updateOrder: async (bookingId: string, updates: Partial<Order>) => {
-    const { orders, admins, vendors, transactions, modifications, customApiUrl } =
+    const { orders, admins, vendors, modifications, customApiUrl } =
       get();
     const nextOrders = orders.map(o => {
       if (o.booking_id !== bookingId) return o;
@@ -1464,7 +1443,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders: nextOrders,
-      transactions,
       modifications,
     });
     const updated = nextOrders.find(o => o.booking_id === bookingId);
@@ -1503,7 +1481,7 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
   },
 
   deleteOrder: async (bookingId: string) => {
-    const { orders, admins, vendors, transactions, modifications, customApiUrl } =
+    const { orders, admins, vendors, modifications, customApiUrl } =
       get();
     const nextOrders = orders.filter(o => o.booking_id !== bookingId);
     set({ orders: nextOrders });
@@ -1511,7 +1489,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders: nextOrders,
-      transactions,
       modifications,
     });
     await postAdminSheetMutation(
@@ -1521,7 +1498,7 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
   },
 
   saveOrderModification: async (bookingId: string, mod: OrderModification) => {
-    const { orders, admins, vendors, transactions, modifications, customApiUrl } =
+    const { orders, admins, vendors, modifications, customApiUrl } =
       get();
     const totalEntries =
       mod.items.length +
@@ -1549,7 +1526,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders: nextOrders,
-      transactions,
       modifications: nextModifications,
     });
 
@@ -1561,103 +1537,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       },
       customApiUrl
     );
-  },
-
-  createWalletTransaction: async (input: CreateTransactionInput) => {
-    const { vendors, transactions, admins, orders, modifications, customApiUrl } =
-      get();
-    const targetVendor =
-      vendors.find(v => v.vendor_id === input.vendor_id) || vendors[0];
-
-    const txnId = `TXN${Math.floor(1000 + Math.random() * 9000)}`;
-    const rawAmount = Math.abs(Number(input.amount) || 0);
-    const signedAmount = input.type === 'Debited' ? -rawAmount : rawAmount;
-    const nextClosingBalance = targetVendor.wallet_balance + signedAmount;
-
-    const defaultTitle =
-      input.type === 'Debited'
-        ? `VendorPenalty for ${input.booking_ref || 'GENERAL'}_${
-            input.reason_code
-          }_${txnId.replace('TXN', '')} Created`
-        : `VendorOrderPayout for ${input.booking_ref || 'SETTLEMENT'} Settled`;
-
-    const newTxn: WalletTransaction = {
-      txn_id: txnId,
-      vendor_id: targetVendor.vendor_id,
-      title: input.title?.trim() || defaultTitle,
-      reason_code: input.reason_code || 'Partner Order Payout',
-      booking_ref: input.booking_ref || 'GENERAL',
-      created_at: formatNowDisplayDate(),
-      closing_balance: nextClosingBalance,
-      amount: signedAmount,
-      type: input.type,
-    };
-
-    const nextVendors = vendors.map(v =>
-      v.vendor_id === targetVendor.vendor_id
-        ? { ...v, wallet_balance: nextClosingBalance }
-        : v
-    );
-    const nextTransactions = [newTxn, ...transactions];
-
-    set({
-      vendors: nextVendors,
-      transactions: nextTransactions,
-    });
-
-    await persistDbState({
-      admins,
-      vendors: nextVendors,
-      orders,
-      transactions: nextTransactions,
-      modifications,
-    });
-
-    await postAdminSheetMutation(
-      {
-        action: 'appSheetWebhook',
-        eventType: 'appSheetDataChange',
-        vendor_id: targetVendor.vendor_id,
-        transaction: newTxn,
-      },
-      customApiUrl
-    );
-
-    return newTxn;
-  },
-
-  issueOrderDelayPenalty: async (bookingId: string) => {
-    const order = get().getOrderById(bookingId);
-    const vendorId =
-      order && order.vendor_id !== 'UNASSIGNED' && order.vendor_id !== 'AVAILABLE'
-        ? order.vendor_id
-        : 'VND001';
-
-    return get().createWalletTransaction({
-      vendor_id: vendorId,
-      type: 'Debited',
-      amount: 500,
-      reason_code: 'Delay / App not used',
-      booking_ref: bookingId,
-    });
-  },
-
-  settleOrderPayout: async (bookingId: string) => {
-    const order = get().getOrderById(bookingId);
-    const vendorId =
-      order && order.vendor_id !== 'UNASSIGNED' && order.vendor_id !== 'AVAILABLE'
-        ? order.vendor_id
-        : 'VND001';
-    const payoutAmount = order?.vendor_payout || 10940;
-
-    return get().createWalletTransaction({
-      vendor_id: vendorId,
-      type: 'Credited',
-      amount: payoutAmount,
-      reason_code: 'Partner Order Payout',
-      booking_ref: bookingId,
-      title: `VendorOrderPayout for ${bookingId} Settled`,
-    });
   },
 
   updatePartnerDeposit: async (
@@ -1675,7 +1554,7 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
     if (!get().canManageAdmins()) {
       throw new Error('Only Super Admin can create admin user accounts.');
     }
-    const { admins, vendors, orders, transactions, modifications, customApiUrl } =
+    const { admins, vendors, orders, modifications, customApiUrl } =
       get();
     const cleanMobile = input.mobile.replace(/\D/g, '');
     if (cleanMobile.length !== 10) {
@@ -1722,7 +1601,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins: nextAdmins,
       vendors,
       orders,
-      transactions,
       modifications,
     });
     await postAdminSheetMutation(
@@ -1738,7 +1616,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       currentAdmin,
       vendors,
       orders,
-      transactions,
       modifications,
       customApiUrl,
     } = get();
@@ -1820,7 +1697,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins: nextAdmins,
       vendors,
       orders,
-      transactions,
       modifications,
     });
     if (updatedAdmin) {
@@ -1852,7 +1728,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       currentAdmin,
       vendors,
       orders,
-      transactions,
       modifications,
       customApiUrl,
     } = get();
@@ -1875,7 +1750,6 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins: nextAdmins,
       vendors,
       orders,
-      transactions,
       modifications,
     });
     await postAdminSheetMutation(
@@ -1892,10 +1766,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       customApiUrl,
     } = get();
 
@@ -1928,10 +1800,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers: nextCustomers,
-      inventory,
     });
 
     await postAdminSheetMutation(
@@ -1950,10 +1820,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       customApiUrl,
     } = get();
 
@@ -1966,10 +1834,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers: nextCustomers,
-      inventory,
     });
 
     const updated = nextCustomers.find(c => c.customer_id === customerId);
@@ -1995,10 +1861,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       currentAdmin,
       customApiUrl,
     } = get();
@@ -2018,10 +1882,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers: nextCustomers,
-      inventory,
     });
 
     const updated = nextCustomers.find(c => c.customer_id === customerId);
@@ -2047,10 +1909,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       customApiUrl,
     } = get();
 
@@ -2065,10 +1925,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers: nextCustomers,
-      inventory,
     });
 
     const updated = nextCustomers.find(c => c.customer_id === customerId);
@@ -2088,10 +1946,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       customApiUrl,
     } = get();
 
@@ -2102,251 +1958,12 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers: nextCustomers,
-      inventory,
     });
 
     await postAdminSheetMutation(
       { action: 'deleteCustomer', customer_id: customerId, permanent: true },
-      customApiUrl
-    );
-  },
-
-  // =========================================================================
-  // INVENTORY MASTER CRUD
-  // =========================================================================
-  createInventoryItem: async (input: CreateInventoryInput) => {
-    const {
-      admins,
-      vendors,
-      orders,
-      transactions,
-      modifications,
-      customers,
-      inventory,
-      customApiUrl,
-    } = get();
-
-    const maxNum = inventory.reduce((max, i) => {
-      const m = i.item_id.match(/(\d+)$/);
-      return m ? Math.max(max, Number(m[1])) : max;
-    }, 0);
-
-    const nextId = `INV${String(maxNum + 1).padStart(3, '0')}`;
-
-    const newItem: InventoryItem = {
-      item_id: nextId,
-      name: input.name.trim(),
-      volume_cft: Math.max(0, Number(input.volume_cft) || 0),
-      active: input.active ?? true,
-      updated_at: new Date().toISOString(),
-    };
-
-    const nextInventory = [newItem, ...inventory];
-    set({ inventory: nextInventory });
-
-    await persistDbState({
-      admins,
-      vendors,
-      orders,
-      transactions,
-      modifications,
-      customers,
-      inventory: nextInventory,
-    });
-
-    await postAdminSheetMutation(
-      { action: 'createInventoryItem', item: newItem },
-      customApiUrl
-    );
-
-    return newItem;
-  },
-
-  updateInventoryItem: async (
-    itemId: string,
-    updates: Partial<InventoryItem>
-  ) => {
-    const {
-      admins,
-      vendors,
-      orders,
-      transactions,
-      modifications,
-      customers,
-      inventory,
-      customApiUrl,
-    } = get();
-
-    const nextInventory = inventory.map(i =>
-      i.item_id === itemId
-        ? { ...i, ...updates, updated_at: new Date().toISOString() }
-        : i
-    );
-    set({ inventory: nextInventory });
-
-    await persistDbState({
-      admins,
-      vendors,
-      orders,
-      transactions,
-      modifications,
-      customers,
-      inventory: nextInventory,
-    });
-
-    const updated = nextInventory.find(i => i.item_id === itemId);
-    if (updated) {
-      await postAdminSheetMutation(
-        { action: 'updateInventoryItem', item_id: itemId, item: updated },
-        customApiUrl
-      );
-    }
-  },
-
-  toggleInventoryActive: async (itemId: string) => {
-    const target = get().inventory.find(i => i.item_id === itemId);
-    if (!target) return;
-    await get().updateInventoryItem(itemId, { active: !target.active });
-  },
-
-  softDeleteInventoryItem: async (itemId: string) => {
-    if (!get().canSoftDelete()) {
-      throw new Error('You do not have permission to delete inventory items.');
-    }
-    const {
-      admins,
-      vendors,
-      orders,
-      transactions,
-      modifications,
-      customers,
-      inventory,
-      currentAdmin,
-      customApiUrl,
-    } = get();
-    const deletedAt = new Date().toISOString();
-    const deletedBy = currentAdmin?.name
-      ? `${currentAdmin.name} (${currentAdmin.role})`
-      : 'Admin';
-
-    const nextInventory = inventory.map(i =>
-      i.item_id === itemId
-        ? {
-            ...i,
-            is_deleted: true,
-            deleted_at: deletedAt,
-            deleted_by: deletedBy,
-            updated_at: deletedAt,
-          }
-        : i
-    );
-    set({ inventory: nextInventory });
-
-    await persistDbState({
-      admins,
-      vendors,
-      orders,
-      transactions,
-      modifications,
-      customers,
-      inventory: nextInventory,
-    });
-
-    const updated = nextInventory.find(i => i.item_id === itemId);
-    if (updated) {
-      await postAdminSheetMutation(
-        {
-          action: 'softDeleteInventoryItem',
-          item_id: itemId,
-          deleted_at: deletedAt,
-          deleted_by: deletedBy,
-          item: updated,
-        },
-        customApiUrl
-      );
-    }
-  },
-
-  restoreInventoryItem: async (itemId: string) => {
-    if (!get().isSuperAdmin()) {
-      throw new Error('Only Super Admin can restore deleted inventory items.');
-    }
-    const {
-      admins,
-      vendors,
-      orders,
-      transactions,
-      modifications,
-      customers,
-      inventory,
-      customApiUrl,
-    } = get();
-
-    const nextInventory = inventory.map(i =>
-      i.item_id === itemId
-        ? {
-            ...i,
-            is_deleted: false,
-            deleted_at: undefined,
-            deleted_by: undefined,
-            updated_at: new Date().toISOString(),
-          }
-        : i
-    );
-    set({ inventory: nextInventory });
-
-    await persistDbState({
-      admins,
-      vendors,
-      orders,
-      transactions,
-      modifications,
-      customers,
-      inventory: nextInventory,
-    });
-
-    const updated = nextInventory.find(i => i.item_id === itemId);
-    if (updated) {
-      await postAdminSheetMutation(
-        { action: 'restoreInventoryItem', item_id: itemId, item: updated },
-        customApiUrl
-      );
-    }
-  },
-
-  deleteInventoryItem: async (itemId: string) => {
-    if (!get().canHardDelete()) {
-      throw new Error('Only Super Admin can permanently delete inventory items.');
-    }
-    const {
-      admins,
-      vendors,
-      orders,
-      transactions,
-      modifications,
-      customers,
-      inventory,
-      customApiUrl,
-    } = get();
-
-    const nextInventory = inventory.filter(i => i.item_id !== itemId);
-    set({ inventory: nextInventory });
-
-    await persistDbState({
-      admins,
-      vendors,
-      orders,
-      transactions,
-      modifications,
-      customers,
-      inventory: nextInventory,
-    });
-
-    await postAdminSheetMutation(
-      { action: 'deleteInventoryItem', item_id: itemId, permanent: true },
       customApiUrl
     );
   },
@@ -2356,10 +1973,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       customApiUrl,
     } = get();
@@ -2387,10 +2002,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles: nextVehicles,
     });
 
@@ -2410,10 +2023,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       customApiUrl,
     } = get();
@@ -2429,10 +2040,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles: nextVehicles,
     });
 
@@ -2459,10 +2068,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       currentAdmin,
       customApiUrl,
@@ -2489,10 +2096,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles: nextVehicles,
     });
 
@@ -2519,10 +2124,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       customApiUrl,
     } = get();
@@ -2544,10 +2147,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles: nextVehicles,
     });
 
@@ -2568,10 +2169,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       customApiUrl,
     } = get();
@@ -2583,10 +2182,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles: nextVehicles,
     });
 
@@ -2604,10 +2201,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       cityStates,
       customApiUrl,
@@ -2649,10 +2244,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       cityStates: nextCityStates,
     });
@@ -2673,10 +2266,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       cityStates,
       customApiUrl,
@@ -2714,10 +2305,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       cityStates: nextCityStates,
     });
@@ -2745,10 +2334,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       cityStates,
       currentAdmin,
@@ -2776,10 +2363,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       cityStates: nextCityStates,
     });
@@ -2807,10 +2392,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       cityStates,
       customApiUrl,
@@ -2833,10 +2416,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       cityStates: nextCityStates,
     });
@@ -2858,10 +2439,8 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       cityStates,
       customApiUrl,
@@ -2874,16 +2453,303 @@ export const useAdminStore = create<AdminAppState>()((set, get) => ({
       admins,
       vendors,
       orders,
-      transactions,
       modifications,
       customers,
-      inventory,
       vehicles,
       cityStates: nextCityStates,
     });
 
     await postAdminSheetMutation(
       { action: 'deleteCityState', city_id: cityId, permanent: true },
+      customApiUrl
+    );
+  },
+
+  // =========================================================================
+  // ADDONS MASTER CRUD
+  // =========================================================================
+  createAddon: async (input: CreateAddonInput) => {
+    if (!get().canManageMasters()) {
+      throw new Error('You do not have permission to create addons.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      modifications,
+      customers,
+      vehicles,
+      cityStates,
+      addons,
+      customApiUrl,
+    } = get();
+
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) {
+      throw new Error('AddOn title is required.');
+    }
+
+    const duplicate = addons.find(
+      a =>
+        !a.is_deleted &&
+        a.title.trim().toLowerCase() === cleanTitle.toLowerCase()
+    );
+    if (duplicate) {
+      throw new Error(`"${duplicate.title}" already exists in AddOns Master.`);
+    }
+
+    const maxNum = addons.reduce((max, a) => {
+      const m = a.addon_id.match(/(\d+)$/);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, 0);
+
+    const nextId = `ADN${String(maxNum + 1).padStart(3, '0')}`;
+
+    const newAddon: AddonMaster = {
+      addon_id: nextId,
+      title: cleanTitle,
+      active: input.active ?? true,
+      updated_at: new Date().toISOString(),
+    };
+
+    const nextAddons = [newAddon, ...addons];
+    set({ addons: nextAddons });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      modifications,
+      customers,
+      vehicles,
+      cityStates,
+      addons: nextAddons,
+    });
+
+    await postAdminSheetMutation(
+      { action: 'createAddon', addon: newAddon },
+      customApiUrl
+    );
+
+    return newAddon;
+  },
+
+  updateAddon: async (addonId: string, updates: Partial<AddonMaster>) => {
+    if (!get().canManageMasters()) {
+      throw new Error('You do not have permission to update addons.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      modifications,
+      customers,
+      vehicles,
+      cityStates,
+      addons,
+      customApiUrl,
+    } = get();
+
+    if (updates.title !== undefined) {
+      const cleanTitle = updates.title.trim();
+      if (!cleanTitle) {
+        throw new Error('AddOn title cannot be empty.');
+      }
+      const duplicate = addons.find(
+        a =>
+          !a.is_deleted &&
+          a.addon_id !== addonId &&
+          a.title.trim().toLowerCase() === cleanTitle.toLowerCase()
+      );
+      if (duplicate) {
+        throw new Error(
+          `"${duplicate.title}" already exists in AddOns Master.`
+        );
+      }
+    }
+
+    const nextAddons = addons.map(a =>
+      a.addon_id === addonId
+        ? {
+            ...a,
+            ...updates,
+            title: updates.title !== undefined ? updates.title.trim() : a.title,
+            updated_at: new Date().toISOString(),
+          }
+        : a
+    );
+    set({ addons: nextAddons });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      modifications,
+      customers,
+      vehicles,
+      cityStates,
+      addons: nextAddons,
+    });
+
+    const updated = nextAddons.find(a => a.addon_id === addonId);
+    if (updated) {
+      await postAdminSheetMutation(
+        { action: 'updateAddon', addon_id: addonId, addon: updated },
+        customApiUrl
+      );
+    }
+  },
+
+  toggleAddonActive: async (addonId: string) => {
+    if (!get().canManageMasters()) {
+      throw new Error('You do not have permission to update addons.');
+    }
+    const target = get().addons.find(a => a.addon_id === addonId);
+    if (!target) return;
+    await get().updateAddon(addonId, { active: !target.active });
+  },
+
+  softDeleteAddon: async (addonId: string) => {
+    if (!get().canSoftDelete()) {
+      throw new Error('You do not have permission to delete addons.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      modifications,
+      customers,
+      vehicles,
+      cityStates,
+      addons,
+      currentAdmin,
+      customApiUrl,
+    } = get();
+    const deletedAt = new Date().toISOString();
+    const deletedBy = currentAdmin?.name
+      ? `${currentAdmin.name} (${currentAdmin.role})`
+      : 'Admin';
+
+    const nextAddons = addons.map(a =>
+      a.addon_id === addonId
+        ? {
+            ...a,
+            is_deleted: true,
+            deleted_at: deletedAt,
+            deleted_by: deletedBy,
+            updated_at: deletedAt,
+          }
+        : a
+    );
+    set({ addons: nextAddons });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      modifications,
+      customers,
+      vehicles,
+      cityStates,
+      addons: nextAddons,
+    });
+
+    const updated = nextAddons.find(a => a.addon_id === addonId);
+    if (updated) {
+      await postAdminSheetMutation(
+        {
+          action: 'softDeleteAddon',
+          addon_id: addonId,
+          deleted_at: deletedAt,
+          deleted_by: deletedBy,
+          addon: updated,
+        },
+        customApiUrl
+      );
+    }
+  },
+
+  restoreAddon: async (addonId: string) => {
+    if (!get().isSuperAdmin()) {
+      throw new Error('Only Super Admin can restore deleted addons.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      modifications,
+      customers,
+      vehicles,
+      cityStates,
+      addons,
+      customApiUrl,
+    } = get();
+
+    const nextAddons = addons.map(a =>
+      a.addon_id === addonId
+        ? {
+            ...a,
+            is_deleted: false,
+            deleted_at: undefined,
+            deleted_by: undefined,
+            updated_at: new Date().toISOString(),
+          }
+        : a
+    );
+    set({ addons: nextAddons });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      modifications,
+      customers,
+      vehicles,
+      cityStates,
+      addons: nextAddons,
+    });
+
+    const updated = nextAddons.find(a => a.addon_id === addonId);
+    if (updated) {
+      await postAdminSheetMutation(
+        { action: 'restoreAddon', addon_id: addonId, addon: updated },
+        customApiUrl
+      );
+    }
+  },
+
+  deleteAddon: async (addonId: string) => {
+    if (!get().canHardDelete()) {
+      throw new Error('Only Super Admin can permanently delete addons.');
+    }
+    const {
+      admins,
+      vendors,
+      orders,
+      modifications,
+      customers,
+      vehicles,
+      cityStates,
+      addons,
+      customApiUrl,
+    } = get();
+
+    const nextAddons = addons.filter(a => a.addon_id !== addonId);
+    set({ addons: nextAddons });
+
+    await persistDbState({
+      admins,
+      vendors,
+      orders,
+      modifications,
+      customers,
+      vehicles,
+      cityStates,
+      addons: nextAddons,
+    });
+
+    await postAdminSheetMutation(
+      { action: 'deleteAddon', addon_id: addonId, permanent: true },
       customApiUrl
     );
   },

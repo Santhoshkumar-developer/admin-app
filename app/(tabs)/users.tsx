@@ -32,6 +32,7 @@ const ADMIN_ROLES: AdminRole[] = [
   'Admin',
   'Dispatch Manager',
   'Finance Admin',
+  'Supervisor',
 ];
 
 function getRoleSummary(role: AdminRole): string {
@@ -43,7 +44,9 @@ function getRoleSummary(role: AdminRole): string {
     case 'Dispatch Manager':
       return 'Orders, Partners & Masters (Soft Delete)';
     case 'Finance Admin':
-      return 'Wallet, Settlements & Penalty Ledger';
+      return 'Order Payouts & Deposit Management';
+    case 'Supervisor':
+      return 'Field supervision · Assignable to Vendor Orders';
   }
 }
 
@@ -57,6 +60,8 @@ function getRoleBadgeColors(role: AdminRole): { bg: string; text: string } {
       return { bg: Colors.emeraldLight, text: Colors.emeraldDark };
     case 'Finance Admin':
       return { bg: Colors.purpleLight, text: Colors.purpleAdmin };
+    case 'Supervisor':
+      return { bg: Colors.indigoLight, text: Colors.indigoAccent };
   }
 }
 
@@ -856,7 +861,7 @@ export default function AccountScreen() {
                 <View style={{ flex: 1, paddingRight: 12 }}>
                   <Text style={styles.toggleTitle}>Partner Alerts</Text>
                   <Text style={styles.toggleDesc}>
-                    Partner onboarding, KYC updates, and wallet events
+                    Partner onboarding and KYC verification updates
                   </Text>
                 </View>
                 <Switch

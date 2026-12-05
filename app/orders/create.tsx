@@ -8,40 +8,42 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Modal,
+  Alert,
+  ActivityIndicator,
+  Linking,
 } from 'react-native';
+import * as DocumentPicker from 'expo-document-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { AppHeader } from '../../src/components/AppHeader';
+import { CityPickerModal } from '../../src/components/CityPickerModal';
 import { CustomerFormModal } from '../../src/components/CustomerFormModal';
 import { LoadingDots } from '../../src/components/LoadingDots';
+import { uploadOrderInventoryPdfToDrive } from '../../src/services/sheetsApi';
 import { useAdminStore } from '../../src/store/adminStore';
 import { Colors, Shadows } from '../../src/theme/colors';
 import {
   CustomerMaster,
-  InventoryItem,
-  MaterialToTake,
   OrderType,
 } from '../../src/types/models';
+import {
+  formatFileSize,
+  readPickedAssetAsBase64,
+  validatePdfFile,
+} from '../../src/utils/pdfUpload';
 
-type WizardStep = 1 | 2 | 3 | 4 | 5 | 6;
+type WizardStep = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 type PackingTier = 'Standard' | 'Premium';
-type InventoryFilterMode = 'all' | 'selected';
-
-interface SelectedInventoryEntry {
-  item_id: string;
-  name: string;
-  volume_cft: number;
-  quantity: number;
-}
 
 const STEP_META: { step: WizardStep; short: string; title: string }[] = [
   { step: 1, short: 'Customer', title: 'Customer Lookup' },
   { step: 2, short: 'Service', title: 'Service Selection' },
   { step: 3, short: 'Location', title: 'Pickup & Drop Locations' },
-  { step: 4, short: 'Inventory', title: 'Inventory Items' },
+  { step: 4, short: 'Inventory', title: 'Inventory List PDF' },
   { step: 5, short: 'Schedule', title: 'Schedule, Packing & Charges' },
-  { step: 6, short: 'Review', title: 'Booking Review' },
+  { step: 6, short: 'Addons', title: 'Select Addons' },
+  { step: 7, short: 'Review', title: 'Booking Review' },
 ];
 
 const TIME_SLOTS = [
@@ -54,6 +56,38 @@ const TIME_SLOTS = [
 ];
 
 const PARKING_DISTANCE_PRESETS = ['0 Meters', '20 Meters', '50 Meters', '100 Meters'];
+
+const FLOOR_OPTIONS = [
+  'Ground Floor',
+  ...Array.from({ length: 20 }, (_, i) => {
+    const n = i + 1;
+    const suffix =
+      n % 100 >= 11 && n % 100 <= 13
+        ? 'th'
+        : n % 10 === 1
+          ? 'st'
+          : n % 10 === 2
+            ? 'nd'
+            : n % 10 === 3
+              ? 'rd'
+              : 'th';
+    return `${n}${suffix} Floor`;
+  }),
+];
+
+function normalizeFloorLabel(raw?: string): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  const lower = val.toLowerCase();
+  if (lower === '0' || lower === 'ground' || lower === 'ground floor') {
+    return 'Ground Floor';
+  }
+  const num = parseInt(val, 10);
+  if (!Number.isNaN(num) && String(num) === val && num >= 1 && num <= 20) {
+    return FLOOR_OPTIONS[num];
+  }
+  return val;
+}
 
 const VEHICLE_TYPE_OPTIONS = [
   'Tata Ace / 1 Ton',
@@ -147,33 +181,12 @@ function getInitials(name?: string): string {
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
-function parseExistingInventory(
-  materials: MaterialToTake[] | undefined,
-  inventoryCatalog: InventoryItem[]
-): SelectedInventoryEntry[] {
-  if (!materials || materials.length === 0) return [];
-  return materials.map((m, idx) => {
-    const matched = inventoryCatalog.find(
-      inv =>
-        (m.item_id && inv.item_id === m.item_id) ||
-        inv.name.toLowerCase() === m.material.toLowerCase()
-    );
-    const parsedQty = parseInt(String(m.quantity).replace(/[^\d]/g, ''), 10);
-    return {
-      item_id: matched?.item_id || m.item_id || `ITEM-${idx + 1}`,
-      name: matched?.name || m.material,
-      volume_cft: matched?.volume_cft ?? 10,
-      quantity: Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1,
-    };
-  });
-}
-
 /**
  * 6-Step Order Creation & Edit Wizard
  * Screen 1: Customer lookup by mobile number (+ Customer Master Creation Modal)
  * Screen 2: Service selection (Transportation / Packers and Movers)
  * Screen 3: Location selection (Pickup & Drop route & access logistics)
- * Screen 4: Inventory items addition with search, quantity, live Total CFT & View Inventory Modal
+ * Screen 4: Inventory List PDF upload to Google Drive & PDF viewer
  * Screen 5: Shifting Date & Time, Packing Type / Vehicle, Transport Charges (km * rate)
  * Screen 6: Booking Review with per-section Edit & Submit (published as Available to vendors)
  */
@@ -184,8 +197,9 @@ export default function CreateEditOrderScreen() {
 
   const getOrderById = useAdminStore(state => state.getOrderById);
   const customers = useAdminStore(state => state.customers);
-  const inventory = useAdminStore(state => state.inventory);
   const vehicles = useAdminStore(state => state.vehicles);
+  const addons = useAdminStore(state => state.addons);
+  const customApiUrl = useAdminStore(state => state.customApiUrl);
   const createOrder = useAdminStore(state => state.createOrder);
   const updateOrder = useAdminStore(state => state.updateOrder);
 
@@ -193,7 +207,7 @@ export default function CreateEditOrderScreen() {
   const existingOrder = editId ? getOrderById(String(editId)) : undefined;
 
   // Wizard Navigation
-  const [step, setStep] = useState<WizardStep>(isEditMode ? 6 : 1);
+  const [step, setStep] = useState<WizardStep>(isEditMode ? 7 : 1);
   const [returnToReview, setReturnToReview] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -244,10 +258,21 @@ export default function CreateEditOrderScreen() {
   const [pickupLocation, setPickupLocation] = useState(
     existingOrder?.pickup_address || ''
   );
+  const [pickupCity, setPickupCity] = useState(
+    existingOrder?.pickup_city || ''
+  );
+  const [pickupState, setPickupState] = useState(
+    existingOrder?.pickup_state || ''
+  );
+  const [pickupPincode, setPickupPincode] = useState(
+    existingOrder?.pickup_pincode || ''
+  );
   const [pickupLiftAvailable, setPickupLiftAvailable] = useState<boolean>(
     initialPickupMeta.lift
   );
-  const [pickupFloorNo, setPickupFloorNo] = useState(initialPickupMeta.floor);
+  const [pickupFloorNo, setPickupFloorNo] = useState(
+    normalizeFloorLabel(initialPickupMeta.floor)
+  );
   const [pickupParkingDistance, setPickupParkingDistance] = useState(
     initialPickupMeta.distance
   );
@@ -255,24 +280,57 @@ export default function CreateEditOrderScreen() {
   const [dropLocation, setDropLocation] = useState(
     existingOrder?.drop_address || ''
   );
+  const [dropCity, setDropCity] = useState(
+    existingOrder?.drop_city || ''
+  );
+  const [dropState, setDropState] = useState(
+    existingOrder?.drop_state || ''
+  );
+  const [dropPincode, setDropPincode] = useState(
+    existingOrder?.drop_pincode || ''
+  );
   const [dropLiftAvailable, setDropLiftAvailable] = useState<boolean>(
     initialDropMeta.lift
   );
-  const [dropFloorNo, setDropFloorNo] = useState(initialDropMeta.floor);
+  const [dropFloorNo, setDropFloorNo] = useState(
+    normalizeFloorLabel(initialDropMeta.floor)
+  );
   const [dropParkingDistance, setDropParkingDistance] = useState(
     initialDropMeta.distance
   );
+  const [cityPickerTarget, setCityPickerTarget] = useState<
+    'pickup' | 'drop' | null
+  >(null);
+  const [floorPickerTarget, setFloorPickerTarget] = useState<
+    'pickup' | 'drop' | null
+  >(null);
 
   // -------------------------------------------------------------
-  // SCREEN 4: Inventory Items + View Inventory Modal Popup
+  // SCREEN 4: Inventory List PDF Upload (Stored in Google Drive)
   // -------------------------------------------------------------
-  const [inventorySearch, setInventorySearch] = useState('');
-  const [inventoryFilterMode, setInventoryFilterMode] =
-    useState<InventoryFilterMode>('all');
-  const [viewInventoryModalVisible, setViewInventoryModalVisible] =
-    useState(false);
-  const [selectedItems, setSelectedItems] = useState<SelectedInventoryEntry[]>(
-    () => parseExistingInventory(existingOrder?.materials_to_take, inventory)
+  const [inventoryPdfName, setInventoryPdfName] = useState(
+    existingOrder?.survey_file_name || ''
+  );
+  const [inventoryPdfUrl, setInventoryPdfUrl] = useState(
+    existingOrder?.inventory_pdf_url || ''
+  );
+  const [inventoryPdfDriveId, setInventoryPdfDriveId] = useState(
+    existingOrder?.inventory_pdf_drive_id || ''
+  );
+  const [inventoryPdfFolderUrl, setInventoryPdfFolderUrl] = useState(
+    existingOrder?.inventory_pdf_folder_url || ''
+  );
+  const [inventoryPdfSize, setInventoryPdfSize] = useState<number | undefined>(
+    existingOrder?.inventory_pdf_size
+  );
+  const [lastPickedPdfAsset, setLastPickedPdfAsset] =
+    useState<DocumentPicker.DocumentPickerAsset | null>(null);
+  const [isUploadingInventoryPdf, setIsUploadingInventoryPdf] = useState(false);
+  const [inventoryUploadError, setInventoryUploadError] = useState<string | null>(
+    null
+  );
+  const [estimatedCft, setEstimatedCft] = useState(
+    existingOrder?.total_volume_cft ? String(existingOrder.total_volume_cft) : ''
   );
 
   // -------------------------------------------------------------
@@ -358,6 +416,31 @@ export default function CreateEditOrderScreen() {
     [customers]
   );
 
+  // -------------------------------------------------------------
+  // SCREEN 6: Addons Selection
+  // -------------------------------------------------------------
+  const [selectedAddons, setSelectedAddons] = useState<string[]>(
+    existingOrder?.addon_services || []
+  );
+  const [addonSearch, setAddonSearch] = useState('');
+
+  const activeAddons = useMemo(
+    () => addons.filter(a => !a.is_deleted && a.active),
+    [addons]
+  );
+
+  const filteredActiveAddons = useMemo(() => {
+    const q = addonSearch.trim().toLowerCase();
+    if (!q) return activeAddons;
+    return activeAddons.filter(a => a.title.toLowerCase().includes(q));
+  }, [activeAddons, addonSearch]);
+
+  const toggleAddonSelection = (title: string) => {
+    setSelectedAddons(prev =>
+      prev.includes(title) ? prev.filter(t => t !== title) : [...prev, title]
+    );
+  };
+
   const selectedCustomerRecord = useMemo(
     () =>
       activeCustomers.find(c => c.customer_id === selectedCustomerId) || null,
@@ -378,53 +461,14 @@ export default function CreateEditOrderScreen() {
     [activeCustomers]
   );
 
-  const activeInventory = useMemo(
-    () => inventory.filter(i => i.active && !i.is_deleted),
-    [inventory]
-  );
-
-  const selectedIdsSet = useMemo(
-    () => new Set(selectedItems.map(i => i.item_id)),
-    [selectedItems]
-  );
-
-  const filteredInventory = useMemo(() => {
-    const q = inventorySearch.trim().toLowerCase();
-    return activeInventory.filter(item => {
-      if (
-        inventoryFilterMode === 'selected' &&
-        !selectedIdsSet.has(item.item_id)
-      ) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        item.item_id.toLowerCase().includes(q)
-      );
-    });
-  }, [activeInventory, inventorySearch, inventoryFilterMode, selectedIdsSet]);
-
-  const totalCft = useMemo(
-    () =>
-      selectedItems.reduce(
-        (sum, item) => sum + item.volume_cft * item.quantity,
-        0
-      ),
-    [selectedItems]
-  );
-
-  const totalItemUnits = useMemo(
-    () => selectedItems.reduce((sum, item) => sum + item.quantity, 0),
-    [selectedItems]
-  );
-
   const parsedDistance = Number(distanceKm) || 0;
   const parsedRate = Number(ratePerKm) || 0;
   const transportCharges = Math.round(parsedDistance * parsedRate);
 
   const isTransportFlow = orderType === 'Transport';
-  const effectiveCft = isTransportFlow ? Number(manualCft) || 0 : totalCft;
+  const effectiveCft = isTransportFlow
+    ? Number(manualCft) || 0
+    : Number(estimatedCft) || 0;
 
   const visibleSteps = useMemo(
     () =>
@@ -470,15 +514,14 @@ export default function CreateEditOrderScreen() {
       cust.mobile.startsWith('+') ? cust.mobile : `+91 ${cust.mobile}`
     );
     if (!pickupLocation.trim() && cust.address) {
-      setPickupLocation(
-        `${cust.address}${cust.city ? `, ${cust.city}` : ''}${
-          cust.pincode ? ` - ${cust.pincode}` : ''
-        }`
-      );
+      setPickupLocation(cust.address);
+      if (cust.city) setPickupCity(cust.city);
+      if (cust.state) setPickupState(cust.state);
+      if (cust.pincode) setPickupPincode(cust.pincode);
     }
     if (returnToReview) {
       setReturnToReview(false);
-      setStep(6);
+      setStep(7);
     } else {
       setStep(2);
     }
@@ -486,16 +529,25 @@ export default function CreateEditOrderScreen() {
 
   const handleSwapLocations = () => {
     const tmpLoc = pickupLocation;
+    const tmpCity = pickupCity;
+    const tmpState = pickupState;
+    const tmpPin = pickupPincode;
     const tmpLift = pickupLiftAvailable;
     const tmpFloor = pickupFloorNo;
     const tmpDist = pickupParkingDistance;
 
     setPickupLocation(dropLocation);
+    setPickupCity(dropCity);
+    setPickupState(dropState);
+    setPickupPincode(dropPincode);
     setPickupLiftAvailable(dropLiftAvailable);
     setPickupFloorNo(dropFloorNo);
     setPickupParkingDistance(dropParkingDistance);
 
     setDropLocation(tmpLoc);
+    setDropCity(tmpCity);
+    setDropState(tmpState);
+    setDropPincode(tmpPin);
     setDropLiftAvailable(tmpLift);
     setDropFloorNo(tmpFloor);
     setDropParkingDistance(tmpDist);
@@ -506,47 +558,115 @@ export default function CreateEditOrderScreen() {
     setOrderType(type);
     if (returnToReview) {
       setReturnToReview(false);
-      setStep(6);
+      setStep(7);
     } else {
       setStep(3);
     }
   };
 
-  const getItemQty = (itemId: string): number => {
-    const found = selectedItems.find(i => i.item_id === itemId);
-    return found ? found.quantity : 0;
-  };
-
-  const updateInventoryQty = (
-    item: Pick<InventoryItem, 'item_id' | 'name' | 'volume_cft'>,
-    delta: number
+  const uploadInventoryPdfAsset = async (
+    asset: DocumentPicker.DocumentPickerAsset
   ) => {
-    setSelectedItems(prev => {
-      const existing = prev.find(i => i.item_id === item.item_id);
-      if (!existing) {
-        if (delta <= 0) return prev;
-        return [
-          ...prev,
-          {
-            item_id: item.item_id,
-            name: item.name,
-            volume_cft: item.volume_cft,
-            quantity: delta,
-          },
-        ];
-      }
-      const nextQty = existing.quantity + delta;
-      if (nextQty <= 0) {
-        return prev.filter(i => i.item_id !== item.item_id);
-      }
-      return prev.map(i =>
-        i.item_id === item.item_id ? { ...i, quantity: nextQty } : i
+    setErrorMsg(null);
+    setInventoryUploadError(null);
+    setIsUploadingInventoryPdf(true);
+    setInventoryPdfName(asset.name || 'inventory_list.pdf');
+    setInventoryPdfSize(asset.size);
+    setInventoryPdfUrl('');
+    setInventoryPdfDriveId('');
+    setInventoryPdfFolderUrl('');
+
+    try {
+      const base64Data = await readPickedAssetAsBase64(asset);
+      const result = await uploadOrderInventoryPdfToDrive(
+        {
+          orderRef: existingOrder?.order_id || existingOrder?.booking_id,
+          bookingId: existingOrder?.booking_id,
+          customerName: customerName.trim() || undefined,
+          fileName: asset.name || 'inventory_list.pdf',
+          mimeType: asset.mimeType || 'application/pdf',
+          base64Data,
+          fileSize: asset.size,
+        },
+        customApiUrl
       );
-    });
+
+      if (!result.success || !(result.driveUrl || result.fileUrl)) {
+        const msg =
+          result.error ||
+          'Could not upload Inventory PDF to Google Drive. Please try again.';
+        setInventoryUploadError(msg);
+        Alert.alert('Google Drive Upload Failed', msg);
+        return;
+      }
+
+      const resolvedUrl = result.driveUrl || result.fileUrl || '';
+      setInventoryPdfName(result.fileName || asset.name || 'inventory_list.pdf');
+      setInventoryPdfUrl(resolvedUrl);
+      setInventoryPdfDriveId(result.driveFileId || '');
+      setInventoryPdfFolderUrl(result.driveFolderUrl || '');
+      setInventoryPdfSize(result.fileSize ?? asset.size);
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to upload Inventory PDF to Google Drive.';
+      setInventoryUploadError(msg);
+      Alert.alert('Upload Error', msg);
+    } finally {
+      setIsUploadingInventoryPdf(false);
+    }
   };
 
-  const removeSelectedItem = (itemId: string) => {
-    setSelectedItems(prev => prev.filter(i => i.item_id !== itemId));
+  const handlePickInventoryPdf = async () => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: 'application/pdf',
+        copyToCacheDirectory: true,
+        base64: true,
+      });
+      if (res.canceled || !res.assets || res.assets.length === 0) {
+        return;
+      }
+      const asset = res.assets[0];
+      const validation = validatePdfFile(asset, 'inventory list');
+      if (!validation.valid) {
+        Alert.alert(
+          'Invalid PDF File',
+          validation.error || 'Please select a valid PDF file (max 10 MB).'
+        );
+        return;
+      }
+      setLastPickedPdfAsset(asset);
+      await uploadInventoryPdfAsset(asset);
+    } catch (err: any) {
+      Alert.alert(
+        'File Picker Error',
+        err?.message || 'Unable to select PDF file.'
+      );
+    }
+  };
+
+  const handleRemoveInventoryPdf = () => {
+    setInventoryPdfName('');
+    setInventoryPdfUrl('');
+    setInventoryPdfDriveId('');
+    setInventoryPdfFolderUrl('');
+    setInventoryPdfSize(undefined);
+    setLastPickedPdfAsset(null);
+    setInventoryUploadError(null);
+  };
+
+  const handleViewInventoryPdf = async () => {
+    if (!inventoryPdfUrl) {
+      Alert.alert(
+        'PDF Not Uploaded Yet',
+        'Please wait for the Inventory PDF to finish uploading to Google Drive.'
+      );
+      return;
+    }
+    try {
+      await Linking.openURL(inventoryPdfUrl);
+    } catch {
+      Alert.alert('Cannot Open PDF', 'Unable to open the Google Drive PDF link.');
+    }
   };
 
   const validateAndNext = () => {
@@ -566,9 +686,32 @@ export default function CreateEditOrderScreen() {
         setErrorMsg('Please enter both Pickup Location and Drop Location.');
         return;
       }
+      if (!pickupCity.trim() || !dropCity.trim()) {
+        setErrorMsg('Please select both Pickup City and Drop City.');
+        return;
+      }
+      if (!pickupFloorNo.trim()) {
+        setErrorMsg('Please select Pickup Floor No.');
+        return;
+      }
+      if (!pickupParkingDistance.trim()) {
+        setErrorMsg('Please enter or select Pickup Parking Distance.');
+        return;
+      }
     } else if (step === 4) {
-      if (selectedItems.length === 0) {
-        setErrorMsg('Please add at least one inventory item.');
+      if (isUploadingInventoryPdf) {
+        setErrorMsg('Please wait for the Inventory PDF upload to finish.');
+        return;
+      }
+      if (!inventoryPdfName.trim()) {
+        setErrorMsg('Please upload the Inventory List PDF to continue.');
+        return;
+      }
+      if (!inventoryPdfUrl) {
+        setErrorMsg(
+          inventoryUploadError ||
+            'Inventory PDF must be uploaded to Google Drive before continuing.'
+        );
         return;
       }
     } else if (step === 5) {
@@ -590,10 +733,10 @@ export default function CreateEditOrderScreen() {
 
     if (returnToReview) {
       setReturnToReview(false);
-      setStep(6);
+      setStep(7);
     } else if (step === 3 && isTransportFlow) {
       setStep(5);
-    } else if (step < 6) {
+    } else if (step < 7) {
       setStep((step + 1) as WizardStep);
     }
   };
@@ -602,7 +745,7 @@ export default function CreateEditOrderScreen() {
     setErrorMsg(null);
     if (returnToReview) {
       setReturnToReview(false);
-      setStep(6);
+      setStep(7);
       return;
     }
     if (step === 5 && isTransportFlow) {
@@ -628,12 +771,14 @@ export default function CreateEditOrderScreen() {
       setErrorMsg('Pickup and Drop locations are required.');
       return;
     }
-
-    const materialsPayload: MaterialToTake[] = selectedItems.map(item => ({
-      item_id: item.item_id,
-      material: item.name,
-      quantity: `${item.quantity} Nos`,
-    }));
+    if (!pickupCity.trim() || !dropCity.trim()) {
+      setErrorMsg('Pickup and Drop cities are required.');
+      return;
+    }
+    if (!pickupFloorNo.trim() || !pickupParkingDistance.trim()) {
+      setErrorMsg('Pickup Floor No and Parking Distance are required.');
+      return;
+    }
 
     const combinedTripDatetime = `${shiftingDate.trim()} ${shiftingTime.trim()}`;
     const serviceLabel =
@@ -654,15 +799,37 @@ export default function CreateEditOrderScreen() {
           customer_name: customerName.trim(),
           customer_mobile: customerMobile.trim(),
           pickup_address: pickupLocation.trim(),
+          pickup_city: pickupCity.trim() || undefined,
+          pickup_state: pickupState.trim() || undefined,
+          pickup_pincode: pickupPincode.trim() || undefined,
           pickup_meta: pickupMetaStr,
           drop_address: dropLocation.trim(),
+          drop_city: dropCity.trim() || undefined,
+          drop_state: dropState.trim() || undefined,
+          drop_pincode: dropPincode.trim() || undefined,
           drop_meta: dropMetaStr,
-          materials_to_take: isTransportFlow ? [] : materialsPayload,
+          survey_file_name: isTransportFlow
+            ? undefined
+            : inventoryPdfName.trim() || undefined,
+          inventory_pdf_url: isTransportFlow
+            ? undefined
+            : inventoryPdfUrl.trim() || undefined,
+          inventory_pdf_drive_id: isTransportFlow
+            ? undefined
+            : inventoryPdfDriveId.trim() || undefined,
+          inventory_pdf_folder_url: isTransportFlow
+            ? undefined
+            : inventoryPdfFolderUrl.trim() || undefined,
+          inventory_pdf_size: isTransportFlow ? undefined : inventoryPdfSize,
+          materials_to_take: isTransportFlow
+            ? []
+            : existingOrder?.materials_to_take || [],
           total_volume_cft: effectiveCft,
           shifting_date: shiftingDate.trim(),
           trip_datetime: combinedTripDatetime,
           packing_type: orderType === 'Transport' ? undefined : packingType,
           vehicle_type: orderType === 'Transport' ? vehicleType : undefined,
+          addon_services: selectedAddons,
           distance_km: parsedDistance,
           rate_per_km: parsedRate,
           transport_charges: transportCharges,
@@ -685,15 +852,35 @@ export default function CreateEditOrderScreen() {
           customer_name: customerName.trim(),
           customer_mobile: customerMobile.trim(),
           pickup_address: pickupLocation.trim(),
+          pickup_city: pickupCity.trim() || undefined,
+          pickup_state: pickupState.trim() || undefined,
+          pickup_pincode: pickupPincode.trim() || undefined,
           pickup_meta: pickupMetaStr,
           drop_address: dropLocation.trim(),
+          drop_city: dropCity.trim() || undefined,
+          drop_state: dropState.trim() || undefined,
+          drop_pincode: dropPincode.trim() || undefined,
           drop_meta: dropMetaStr,
-          materials_to_take: isTransportFlow ? [] : materialsPayload,
+          survey_file_name: isTransportFlow
+            ? undefined
+            : inventoryPdfName.trim() || undefined,
+          inventory_pdf_url: isTransportFlow
+            ? undefined
+            : inventoryPdfUrl.trim() || undefined,
+          inventory_pdf_drive_id: isTransportFlow
+            ? undefined
+            : inventoryPdfDriveId.trim() || undefined,
+          inventory_pdf_folder_url: isTransportFlow
+            ? undefined
+            : inventoryPdfFolderUrl.trim() || undefined,
+          inventory_pdf_size: isTransportFlow ? undefined : inventoryPdfSize,
+          materials_to_take: [],
           total_volume_cft: effectiveCft,
           shifting_date: shiftingDate.trim(),
           trip_datetime: combinedTripDatetime,
           packing_type: orderType === 'Transport' ? undefined : packingType,
           vehicle_type: orderType === 'Transport' ? vehicleType : undefined,
+          addon_services: selectedAddons,
           distance_km: parsedDistance,
           rate_per_km: parsedRate,
           transport_charges: transportCharges,
@@ -1406,19 +1593,12 @@ export default function CreateEditOrderScreen() {
                 {selectedCustomerRecord?.address ? (
                   <TouchableOpacity
                     style={styles.quickFillPill}
-                    onPress={() =>
-                      setPickupLocation(
-                        `${selectedCustomerRecord.address}${
-                          selectedCustomerRecord.city
-                            ? `, ${selectedCustomerRecord.city}`
-                            : ''
-                        }${
-                          selectedCustomerRecord.pincode
-                            ? ` - ${selectedCustomerRecord.pincode}`
-                            : ''
-                        }`
-                      )
-                    }
+                    onPress={() => {
+                      setPickupLocation(selectedCustomerRecord.address || '');
+                      setPickupCity(selectedCustomerRecord.city || '');
+                      setPickupState(selectedCustomerRecord.state || '');
+                      setPickupPincode(selectedCustomerRecord.pincode || '');
+                    }}
                     activeOpacity={0.8}
                   >
                     <Ionicons
@@ -1435,10 +1615,59 @@ export default function CreateEditOrderScreen() {
                 style={[styles.input, styles.multilineInput]}
                 value={pickupLocation}
                 onChangeText={setPickupLocation}
-                placeholder="Enter complete pickup address with landmark & pincode"
+                placeholder="Enter complete pickup address with street & landmark"
                 placeholderTextColor={Colors.textMuted}
                 multiline
                 numberOfLines={3}
+              />
+
+              {/* Pickup City, State (Master) & Pincode */}
+              <View style={styles.twoColRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.subFieldLabel}>CITY *</Text>
+                  <TouchableOpacity
+                    style={[styles.input, styles.cityPickerTrigger]}
+                    onPress={() => setCityPickerTarget('pickup')}
+                    activeOpacity={0.8}
+                  >
+                    <Text
+                      style={
+                        pickupCity
+                          ? styles.cityPickerValueText
+                          : styles.cityPickerPlaceholderText
+                      }
+                      numberOfLines={1}
+                    >
+                      {pickupCity || 'Select City'}
+                    </Text>
+                    <Ionicons
+                      name="chevron-down"
+                      size={16}
+                      color={Colors.textSecondary}
+                    />
+                  </TouchableOpacity>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.subFieldLabel}>PINCODE</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={pickupPincode}
+                    onChangeText={setPickupPincode}
+                    placeholder="e.g. 641002"
+                    placeholderTextColor={Colors.textMuted}
+                    keyboardType="number-pad"
+                    maxLength={6}
+                  />
+                </View>
+              </View>
+
+              <Text style={styles.subFieldLabel}>STATE (AUTO-POPULATED)</Text>
+              <TextInput
+                style={[styles.input, styles.autoFilledInput]}
+                value={pickupState}
+                editable={false}
+                placeholder="Auto-populated from City-State Master"
+                placeholderTextColor={Colors.textMuted}
               />
 
               {/* Pickup Access Logistics Panel */}
@@ -1513,24 +1742,35 @@ export default function CreateEditOrderScreen() {
 
                 <View style={styles.twoColRow}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.subFieldLabel}>FLOOR NO</Text>
-                    <View style={styles.iconInputWrap}>
+                    <Text style={styles.subFieldLabel}>FLOOR NO *</Text>
+                    <TouchableOpacity
+                      style={styles.iconInputWrap}
+                      onPress={() => setFloorPickerTarget('pickup')}
+                      activeOpacity={0.8}
+                    >
                       <MaterialCommunityIcons
                         name="stairs"
                         size={16}
                         color={Colors.textMuted}
                       />
-                      <TextInput
-                        style={styles.iconInput}
-                        value={pickupFloorNo}
-                        onChangeText={setPickupFloorNo}
-                        placeholder="e.g. 2 / Ground"
-                        placeholderTextColor={Colors.textMuted}
+                      <Text
+                        style={[
+                          styles.iconInput,
+                          !pickupFloorNo && { color: Colors.textMuted },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {pickupFloorNo || 'Select Floor'}
+                      </Text>
+                      <Ionicons
+                        name="chevron-down"
+                        size={15}
+                        color={Colors.textSecondary}
                       />
-                    </View>
+                    </TouchableOpacity>
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.subFieldLabel}>PARKING DISTANCE</Text>
+                    <Text style={styles.subFieldLabel}>PARKING DISTANCE *</Text>
                     <View style={styles.iconInputWrap}>
                       <Ionicons
                         name="car-outline"
@@ -1613,10 +1853,59 @@ export default function CreateEditOrderScreen() {
                 style={[styles.input, styles.multilineInput]}
                 value={dropLocation}
                 onChangeText={setDropLocation}
-                placeholder="Enter complete drop address with landmark & pincode"
+                placeholder="Enter complete drop address with street & landmark"
                 placeholderTextColor={Colors.textMuted}
                 multiline
                 numberOfLines={3}
+              />
+
+              {/* Drop City, State (Master) & Pincode */}
+              <View style={styles.twoColRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.subFieldLabel}>CITY *</Text>
+                  <TouchableOpacity
+                    style={[styles.input, styles.cityPickerTrigger]}
+                    onPress={() => setCityPickerTarget('drop')}
+                    activeOpacity={0.8}
+                  >
+                    <Text
+                      style={
+                        dropCity
+                          ? styles.cityPickerValueText
+                          : styles.cityPickerPlaceholderText
+                      }
+                      numberOfLines={1}
+                    >
+                      {dropCity || 'Select City'}
+                    </Text>
+                    <Ionicons
+                      name="chevron-down"
+                      size={16}
+                      color={Colors.textSecondary}
+                    />
+                  </TouchableOpacity>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.subFieldLabel}>PINCODE</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={dropPincode}
+                    onChangeText={setDropPincode}
+                    placeholder="e.g. 560001"
+                    placeholderTextColor={Colors.textMuted}
+                    keyboardType="number-pad"
+                    maxLength={6}
+                  />
+                </View>
+              </View>
+
+              <Text style={styles.subFieldLabel}>STATE (AUTO-POPULATED)</Text>
+              <TextInput
+                style={[styles.input, styles.autoFilledInput]}
+                value={dropState}
+                editable={false}
+                placeholder="Auto-populated from City-State Master"
+                placeholderTextColor={Colors.textMuted}
               />
 
               {/* Drop Access Logistics Panel */}
@@ -1692,20 +1981,31 @@ export default function CreateEditOrderScreen() {
                 <View style={styles.twoColRow}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.subFieldLabel}>FLOOR NO</Text>
-                    <View style={styles.iconInputWrap}>
+                    <TouchableOpacity
+                      style={styles.iconInputWrap}
+                      onPress={() => setFloorPickerTarget('drop')}
+                      activeOpacity={0.8}
+                    >
                       <MaterialCommunityIcons
                         name="stairs"
                         size={16}
                         color={Colors.textMuted}
                       />
-                      <TextInput
-                        style={styles.iconInput}
-                        value={dropFloorNo}
-                        onChangeText={setDropFloorNo}
-                        placeholder="e.g. 4 / Ground"
-                        placeholderTextColor={Colors.textMuted}
+                      <Text
+                        style={[
+                          styles.iconInput,
+                          !dropFloorNo && { color: Colors.textMuted },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {dropFloorNo || 'Select Floor'}
+                      </Text>
+                      <Ionicons
+                        name="chevron-down"
+                        size={15}
+                        color={Colors.textSecondary}
                       />
-                    </View>
+                    </TouchableOpacity>
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.subFieldLabel}>PARKING DISTANCE</Text>
@@ -1756,238 +2056,267 @@ export default function CreateEditOrderScreen() {
         )}
 
         {/* ============================================================ */}
-        {/* SCREEN 4: INVENTORY ITEMS ADDITION                           */}
+        {/* SCREEN 4: INVENTORY LIST PDF UPLOAD (GOOGLE DRIVE)           */}
         {/* ============================================================ */}
         {step === 4 && (
           <View style={styles.stepContainer}>
-            {/* Executive Navy Live Total CFT Hero Banner */}
+            {/* Executive Navy Inventory PDF Hero Banner */}
             <View style={styles.heroCard}>
               <View style={styles.heroTopRow}>
                 <View style={styles.heroLeft}>
                   <View style={[styles.heroIconBadge, styles.heroIconOrange]}>
                     <MaterialCommunityIcons
-                      name="cube-outline"
-                      size={22}
+                      name="file-pdf-box"
+                      size={24}
                       color="#FFFFFF"
                     />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.heroKicker}>TOTAL CFT ADDED</Text>
-                    <Text style={styles.heroCftBig}>{totalCft} CFT</Text>
+                    <Text style={styles.heroKicker}>INVENTORY LIST PDF</Text>
+                    <Text style={styles.heroTitle} numberOfLines={1}>
+                      {inventoryPdfUrl
+                        ? 'Stored in Google Drive'
+                        : isUploadingInventoryPdf
+                        ? 'Uploading to Drive...'
+                        : 'No PDF Uploaded Yet'}
+                    </Text>
                   </View>
                 </View>
               </View>
 
-              {/* Total Items Selected Badge followed immediately by View Inventory Button */}
               <View style={styles.inventoryHeroActionRow}>
                 <View style={styles.cftBannerBadge}>
                   <MaterialCommunityIcons
-                    name="package-variant-closed"
+                    name="google-drive"
                     size={15}
                     color="#93C5FD"
                   />
-                  <Text style={styles.cftBannerBadgeText}>
-                    {selectedItems.length} items · {totalItemUnits} qty
+                  <Text style={styles.cftBannerBadgeText} numberOfLines={1}>
+                    {inventoryPdfName
+                      ? `${inventoryPdfName}${
+                          inventoryPdfSize
+                            ? ` · ${formatFileSize(inventoryPdfSize)}`
+                            : ''
+                        }`
+                      : 'PDF up to 10 MB'}
                   </Text>
                 </View>
 
-                <TouchableOpacity
-                  style={styles.viewInventoryBtn}
-                  onPress={() => setViewInventoryModalVisible(true)}
-                  activeOpacity={0.85}
-                >
-                  <Ionicons
-                    name="eye-outline"
-                    size={15}
-                    color={Colors.navyDeep}
-                  />
-                  <Text style={styles.viewInventoryBtnText}>
-                    View Inventory
-                  </Text>
-                </TouchableOpacity>
+                {Boolean(inventoryPdfUrl) && (
+                  <TouchableOpacity
+                    style={styles.viewInventoryBtn}
+                    onPress={handleViewInventoryPdf}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons
+                      name="eye-outline"
+                      size={15}
+                      color={Colors.navyDeep}
+                    />
+                    <Text style={styles.viewInventoryBtnText}>View PDF</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             </View>
 
-            {/* Search & Add Inventory Catalog Card */}
+            {/* Upload Inventory List PDF Card */}
             <View style={styles.card}>
               <View style={styles.cardHeaderRow}>
                 <View style={styles.cardHeaderLeft}>
                   <View style={styles.cardIconCircle}>
                     <MaterialCommunityIcons
-                      name="clipboard-list-outline"
+                      name="file-upload-outline"
                       size={16}
                       color={Colors.brandBlue}
                     />
                   </View>
                   <View>
                     <Text style={styles.cardHeaderTitle}>
-                      Search & Add Inventory
+                      Upload Inventory List (PDF)
                     </Text>
                     <Text style={styles.cardHeaderSub}>
-                      {activeInventory.length} catalog items available
+                      Stored in Google Drive and viewable from the order
                     </Text>
                   </View>
                 </View>
               </View>
 
-              <View style={styles.searchBox}>
-                <Ionicons
-                  name="search-outline"
-                  size={18}
-                  color={Colors.brandBlue}
-                />
-                <TextInput
-                  style={styles.searchInput}
-                  value={inventorySearch}
-                  onChangeText={setInventorySearch}
-                  placeholder="Search item (e.g. Sofa, Bed, Fridge, TV...)"
-                  placeholderTextColor={Colors.textMuted}
-                />
-                {inventorySearch.length > 0 && (
-                  <TouchableOpacity onPress={() => setInventorySearch('')}>
-                    <Ionicons
-                      name="close-circle"
-                      size={18}
-                      color={Colors.textMuted}
-                    />
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              {/* Filter Pills: All vs Selected */}
-              <View style={styles.filterPillRow}>
-                <TouchableOpacity
-                  style={[
-                    styles.filterPill,
-                    inventoryFilterMode === 'all' && styles.filterPillActive,
-                  ]}
-                  onPress={() => setInventoryFilterMode('all')}
-                >
-                  <Text
-                    style={[
-                      styles.filterPillText,
-                      inventoryFilterMode === 'all' &&
-                        styles.filterPillTextActive,
-                    ]}
-                  >
-                    All Items ({activeInventory.length})
+              {isUploadingInventoryPdf ? (
+                <View style={styles.pdfUploadingBox}>
+                  <ActivityIndicator size="large" color={Colors.brandBlue} />
+                  <Text style={styles.pdfUploadingTitle}>
+                    Uploading Inventory PDF to Google Drive...
                   </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.filterPill,
-                    inventoryFilterMode === 'selected' &&
-                      styles.filterPillActive,
-                  ]}
-                  onPress={() => setInventoryFilterMode('selected')}
-                >
-                  <Text
-                    style={[
-                      styles.filterPillText,
-                      inventoryFilterMode === 'selected' &&
-                        styles.filterPillTextActive,
-                    ]}
-                  >
-                    Selected ({selectedItems.length})
+                  <Text style={styles.pdfUploadingSub} numberOfLines={1}>
+                    {inventoryPdfName}
                   </Text>
-                </TouchableOpacity>
-              </View>
-
-              <View style={{ marginTop: 12, gap: 10 }}>
-                {filteredInventory.length === 0 ? (
-                  <View style={styles.emptyInventoryBox}>
+                </View>
+              ) : !inventoryPdfName ? (
+                <TouchableOpacity
+                  style={styles.pdfDropzone}
+                  onPress={handlePickInventoryPdf}
+                  activeOpacity={0.8}
+                >
+                  <View style={styles.pdfDropzoneIcon}>
                     <MaterialCommunityIcons
-                      name="package-variant"
+                      name="file-pdf-box"
                       size={32}
-                      color={Colors.textMuted}
+                      color={Colors.brandBlue}
                     />
-                    <Text style={styles.emptyListText}>
-                      {inventoryFilterMode === 'selected' &&
-                      selectedItems.length === 0
-                        ? 'No items selected yet. Tap "+ Add" to build the inventory list.'
-                        : `No inventory items match "${inventorySearch}".`}
-                    </Text>
                   </View>
-                ) : (
-                  filteredInventory.map(item => {
-                    const qty = getItemQty(item.item_id);
-                    const isAdded = qty > 0;
-                    return (
-                      <View
-                        key={item.item_id}
-                        style={[
-                          styles.inventoryRow,
-                          isAdded && styles.inventoryRowActive,
-                        ]}
-                      >
-                        <View
-                          style={[
-                            styles.inventoryIconBox,
-                            isAdded && styles.inventoryIconBoxActive,
-                          ]}
-                        >
-                          <MaterialCommunityIcons
-                            name="cube-outline"
-                            size={18}
-                            color={
-                              isAdded ? Colors.white : Colors.brandBlue
-                            }
-                          />
-                        </View>
-
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.inventoryName}>{item.name}</Text>
-                          <View style={styles.inventoryMetaRow}>
-                            <View style={styles.cftUnitPill}>
-                              <Text style={styles.cftUnitPillText}>
-                                {item.volume_cft} CFT / unit
-                              </Text>
-                            </View>
-                            {isAdded && (
-                              <View style={styles.cftSubtotalPill}>
-                                <Text style={styles.cftSubtotalPillText}>
-                                  = {qty * item.volume_cft} CFT
-                                </Text>
-                              </View>
-                            )}
+                  <Text style={styles.pdfDropzoneTitle}>
+                    Tap to Select Inventory List PDF
+                  </Text>
+                  <Text style={styles.pdfDropzoneSub}>
+                    Only .pdf files up to 10 MB · Auto-saved to Google Drive
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                <View style={styles.pdfFileCard}>
+                  <View style={styles.pdfFileTopRow}>
+                    <View style={styles.pdfFileIconBox}>
+                      <MaterialCommunityIcons
+                        name="file-pdf-box"
+                        size={26}
+                        color="#DC2626"
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pdfFileName} numberOfLines={2}>
+                        {inventoryPdfName}
+                      </Text>
+                      <View style={styles.pdfFileMetaRow}>
+                        {!!inventoryPdfSize && (
+                          <Text style={styles.pdfFileSizeText}>
+                            {formatFileSize(inventoryPdfSize)}
+                          </Text>
+                        )}
+                        {inventoryPdfUrl ? (
+                          <View style={styles.pdfDriveSavedPill}>
+                            <Ionicons
+                              name="checkmark-circle"
+                              size={12}
+                              color="#15803D"
+                            />
+                            <Text style={styles.pdfDriveSavedText}>
+                              Stored in Drive
+                            </Text>
                           </View>
-                        </View>
-
-                        {qty === 0 ? (
-                          <TouchableOpacity
-                            style={styles.addBtn}
-                            onPress={() => updateInventoryQty(item, 1)}
-                            activeOpacity={0.85}
-                          >
-                            <Ionicons name="add" size={16} color="#FFFFFF" />
-                            <Text style={styles.addBtnText}>Add</Text>
-                          </TouchableOpacity>
                         ) : (
-                          <View style={styles.qtyStepper}>
-                            <TouchableOpacity
-                              style={styles.qtyBtn}
-                              onPress={() => updateInventoryQty(item, -1)}
-                            >
-                              <Ionicons
-                                name="remove"
-                                size={15}
-                                color={Colors.navyDeep}
-                              />
-                            </TouchableOpacity>
-                            <Text style={styles.qtyText}>{qty}</Text>
-                            <TouchableOpacity
-                              style={[styles.qtyBtn, styles.qtyBtnAdd]}
-                              onPress={() => updateInventoryQty(item, 1)}
-                            >
-                              <Ionicons name="add" size={15} color="#FFFFFF" />
-                            </TouchableOpacity>
+                          <View style={styles.pdfDriveErrorPill}>
+                            <Ionicons
+                              name="alert-circle"
+                              size={12}
+                              color={Colors.roseDark}
+                            />
+                            <Text style={styles.pdfDriveErrorText}>
+                              Upload Incomplete
+                            </Text>
                           </View>
                         )}
                       </View>
-                    );
-                  })
-                )}
+                    </View>
+                  </View>
+
+                  {!!inventoryUploadError && (
+                    <Text style={styles.pdfErrorMsg}>{inventoryUploadError}</Text>
+                  )}
+
+                  <View style={styles.pdfActionRow}>
+                    {Boolean(inventoryPdfUrl) && (
+                      <TouchableOpacity
+                        style={styles.pdfPrimaryActionBtn}
+                        onPress={handleViewInventoryPdf}
+                        activeOpacity={0.85}
+                      >
+                        <Ionicons
+                          name="eye-outline"
+                          size={16}
+                          color="#FFFFFF"
+                        />
+                        <Text style={styles.pdfPrimaryActionText}>
+                          View PDF
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+
+                    {!inventoryPdfUrl && lastPickedPdfAsset && (
+                      <TouchableOpacity
+                        style={styles.pdfPrimaryActionBtn}
+                        onPress={() => uploadInventoryPdfAsset(lastPickedPdfAsset)}
+                        activeOpacity={0.85}
+                      >
+                        <Ionicons
+                          name="cloud-upload-outline"
+                          size={16}
+                          color="#FFFFFF"
+                        />
+                        <Text style={styles.pdfPrimaryActionText}>
+                          Retry Upload
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+
+                    <TouchableOpacity
+                      style={styles.pdfSecondaryActionBtn}
+                      onPress={handlePickInventoryPdf}
+                      activeOpacity={0.85}
+                    >
+                      <Ionicons
+                        name="swap-horizontal-outline"
+                        size={15}
+                        color={Colors.navyDeep}
+                      />
+                      <Text style={styles.pdfSecondaryActionText}>Replace</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.pdfRemoveBtn}
+                      onPress={handleRemoveInventoryPdf}
+                      activeOpacity={0.85}
+                    >
+                      <Ionicons
+                        name="trash-outline"
+                        size={16}
+                        color={Colors.roseDark}
+                      />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
+            </View>
+
+            {/* Optional Estimated Volume (CFT) */}
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardHeaderLeft}>
+                  <View style={styles.cardIconCircle}>
+                    <MaterialCommunityIcons
+                      name="cube-outline"
+                      size={16}
+                      color={Colors.brandBlue}
+                    />
+                  </View>
+                  <View>
+                    <Text style={styles.cardHeaderTitle}>
+                      Estimated Volume (Optional)
+                    </Text>
+                    <Text style={styles.cardHeaderSub}>
+                      Enter total CFT from the survey PDF if available
+                    </Text>
+                  </View>
+                </View>
               </View>
+
+              <Text style={styles.fieldLabel}>ESTIMATED TOTAL CFT</Text>
+              <TextInput
+                style={styles.input}
+                value={estimatedCft}
+                onChangeText={t => setEstimatedCft(t.replace(/[^\d.]/g, ''))}
+                placeholder="e.g. 450 (optional)"
+                placeholderTextColor={Colors.textMuted}
+                keyboardType="numeric"
+              />
             </View>
           </View>
         )}
@@ -2543,9 +2872,150 @@ export default function CreateEditOrderScreen() {
         )}
 
         {/* ============================================================ */}
-        {/* SCREEN 6: BOOKING REVIEW SCREEN                              */}
+        {/* SCREEN 6: ADDONS SELECTION                                   */}
         {/* ============================================================ */}
         {step === 6 && (
+          <View style={styles.stepContainer}>
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardHeaderLeft}>
+                  <View
+                    style={[
+                      styles.cardIconCircle,
+                      { backgroundColor: Colors.brandBlueLight },
+                    ]}
+                  >
+                    <Ionicons
+                      name="sparkles-outline"
+                      size={15}
+                      color={Colors.brandBlue}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cardHeaderTitle}>Select AddOns</Text>
+                    <Text style={styles.reviewSecondary}>
+                      Choose optional add-on services from AddOns Master
+                    </Text>
+                  </View>
+                </View>
+                {selectedAddons.length > 0 && (
+                  <TouchableOpacity
+                    onPress={() => setSelectedAddons([])}
+                    style={styles.editLinkBtn}
+                  >
+                    <Text style={styles.editLinkText}>Clear ({selectedAddons.length})</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  backgroundColor: Colors.surfaceMuted,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: Colors.border,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  marginBottom: 12,
+                  gap: 8,
+                }}
+              >
+                <Ionicons name="search" size={16} color={Colors.textMuted} />
+                <TextInput
+                  style={{ flex: 1, fontSize: 13.5, color: Colors.textPrimary, padding: 0 }}
+                  value={addonSearch}
+                  onChangeText={setAddonSearch}
+                  placeholder="Search addons by title..."
+                  placeholderTextColor={Colors.textMuted}
+                />
+                {addonSearch.length > 0 && (
+                  <TouchableOpacity onPress={() => setAddonSearch('')}>
+                    <Ionicons name="close-circle" size={16} color={Colors.textMuted} />
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              {filteredActiveAddons.length === 0 ? (
+                <View style={{ alignItems: 'center', paddingVertical: 24, gap: 6 }}>
+                  <Ionicons
+                    name="sparkles-outline"
+                    size={30}
+                    color={Colors.textMuted}
+                  />
+                  <Text style={styles.reviewValue}>No Active AddOns Found</Text>
+                  <Text style={styles.reviewSecondary}>
+                    Add or activate addons in Masters → AddOns.
+                  </Text>
+                </View>
+              ) : (
+                <View style={{ gap: 10 }}>
+                  {filteredActiveAddons.map(item => {
+                    const isSelected = selectedAddons.includes(item.title);
+                    return (
+                      <TouchableOpacity
+                        key={item.addon_id}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          paddingHorizontal: 14,
+                          paddingVertical: 13,
+                          borderRadius: 12,
+                          borderWidth: 1.5,
+                          borderColor: isSelected
+                            ? Colors.brandBlue
+                            : Colors.border,
+                          backgroundColor: isSelected
+                            ? Colors.brandBlueLight
+                            : Colors.surface,
+                        }}
+                        onPress={() => toggleAddonSelection(item.title)}
+                        activeOpacity={0.8}
+                      >
+                        <View style={{ flex: 1, paddingRight: 10 }}>
+                          <Text
+                            style={{
+                              fontSize: 14,
+                              fontWeight: '700',
+                              color: isSelected
+                                ? Colors.brandBlueDark
+                                : Colors.textPrimary,
+                            }}
+                          >
+                            {item.title}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 11.5,
+                              color: Colors.textMuted,
+                              marginTop: 2,
+                            }}
+                          >
+                            {item.addon_id}
+                          </Text>
+                        </View>
+                        <Ionicons
+                          name={isSelected ? 'checkbox' : 'square-outline'}
+                          size={22}
+                          color={
+                            isSelected ? Colors.brandBlue : Colors.textMuted
+                          }
+                        />
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          </View>
+        )}
+
+        {/* ============================================================ */}
+        {/* SCREEN 7: BOOKING REVIEW SCREEN                              */}
+        {/* ============================================================ */}
+        {step === 7 && (
           <View style={styles.stepContainer}>
             {/* Executive Navy Hero Booking Preview Card (Matches Order Details Design) */}
             <View style={styles.heroCard}>
@@ -2782,6 +3252,12 @@ export default function CreateEditOrderScreen() {
                   <View style={styles.timelineContent}>
                     <Text style={styles.reviewLabel}>PICKUP LOCATION</Text>
                     <Text style={styles.reviewValue}>{pickupLocation}</Text>
+                    {(pickupCity || pickupState || pickupPincode) && (
+                      <Text style={styles.reviewSubLocation}>
+                        {[pickupCity, pickupState].filter(Boolean).join(', ')}
+                        {pickupPincode ? ` - ${pickupPincode}` : ''}
+                      </Text>
+                    )}
                     <View style={styles.metaPillRow}>
                       <View
                         style={[
@@ -2847,6 +3323,12 @@ export default function CreateEditOrderScreen() {
                   <View style={[styles.timelineContent, { paddingBottom: 0 }]}>
                     <Text style={styles.reviewLabel}>DROP LOCATION</Text>
                     <Text style={styles.reviewValue}>{dropLocation}</Text>
+                    {(dropCity || dropState || dropPincode) && (
+                      <Text style={styles.reviewSubLocation}>
+                        {[dropCity, dropState].filter(Boolean).join(', ')}
+                        {dropPincode ? ` - ${dropPincode}` : ''}
+                      </Text>
+                    )}
                     <View style={styles.metaPillRow}>
                       <View
                         style={[
@@ -2904,7 +3386,7 @@ export default function CreateEditOrderScreen() {
               </View>
             </View>
 
-            {/* Review 4: Inventory (Packers & Movers only) */}
+            {/* Review 4: Inventory PDF (Packers & Movers only) */}
             {!isTransportFlow && (
               <View style={styles.reviewCard}>
                 <View style={styles.reviewHeader}>
@@ -2916,13 +3398,14 @@ export default function CreateEditOrderScreen() {
                       ]}
                     >
                       <MaterialCommunityIcons
-                        name="cube-outline"
-                        size={14}
+                        name="file-pdf-box"
+                        size={15}
                         color={Colors.indigoAccent}
                       />
                     </View>
                     <Text style={styles.reviewSectionTitle}>
-                      Inventory ({selectedItems.length} Items · {totalCft} CFT)
+                      Inventory List PDF
+                      {effectiveCft > 0 ? ` · ${effectiveCft} CFT` : ''}
                     </Text>
                   </View>
                   <TouchableOpacity
@@ -2937,32 +3420,41 @@ export default function CreateEditOrderScreen() {
                     <Text style={styles.editLinkText}>Edit</Text>
                   </TouchableOpacity>
                 </View>
-                {selectedItems.length === 0 ? (
-                  <Text style={styles.reviewSecondary}>No items added</Text>
+
+                {!inventoryPdfName ? (
+                  <Text style={styles.reviewSecondary}>
+                    No inventory PDF uploaded
+                  </Text>
                 ) : (
-                  selectedItems.map((item, idx) => (
-                    <View
-                      key={item.item_id}
-                      style={[
-                        styles.reviewItemRow,
-                        idx === selectedItems.length - 1 && {
-                          borderBottomWidth: 0,
-                        },
-                      ]}
-                    >
-                      <Text style={styles.reviewValue}>{item.name}</Text>
-                      <View style={styles.rowInline}>
-                        <View style={styles.reviewQtyPill}>
-                          <Text style={styles.reviewQtyPillText}>
-                            × {item.quantity}
-                          </Text>
-                        </View>
-                        <Text style={styles.reviewCftText}>
-                          {item.quantity * item.volume_cft} CFT
-                        </Text>
-                      </View>
+                  <View style={styles.reviewPdfRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.reviewValue} numberOfLines={2}>
+                        {inventoryPdfName}
+                      </Text>
+                      <Text style={styles.reviewSecondary}>
+                        {inventoryPdfSize
+                          ? `${formatFileSize(inventoryPdfSize)} · `
+                          : ''}
+                        {inventoryPdfUrl
+                          ? 'Stored in Google Drive'
+                          : 'Pending Drive upload'}
+                      </Text>
                     </View>
-                  ))
+                    {Boolean(inventoryPdfUrl) && (
+                      <TouchableOpacity
+                        style={styles.reviewViewPdfBtn}
+                        onPress={handleViewInventoryPdf}
+                        activeOpacity={0.85}
+                      >
+                        <Ionicons
+                          name="eye-outline"
+                          size={14}
+                          color={Colors.brandBlue}
+                        />
+                        <Text style={styles.reviewViewPdfText}>View PDF</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 )}
               </View>
             )}
@@ -3077,11 +3569,87 @@ export default function CreateEditOrderScreen() {
                 </Text>
               </View>
             </View>
+
+            {/* Review 6: Selected AddOns */}
+            <View style={styles.reviewCard}>
+              <View style={styles.reviewHeader}>
+                <View style={styles.cardHeaderLeft}>
+                  <View
+                    style={[
+                      styles.cardIconCircle,
+                      { backgroundColor: Colors.brandBlueLight },
+                    ]}
+                  >
+                    <Ionicons
+                      name="sparkles-outline"
+                      size={14}
+                      color={Colors.brandBlue}
+                    />
+                  </View>
+                  <Text style={styles.reviewSectionTitle}>
+                    Selected AddOns ({selectedAddons.length})
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.editLinkBtn}
+                  onPress={() => goToStep(6, true)}
+                >
+                  <Ionicons
+                    name="create-outline"
+                    size={14}
+                    color={Colors.brandBlue}
+                  />
+                  <Text style={styles.editLinkText}>Edit</Text>
+                </TouchableOpacity>
+              </View>
+
+              {selectedAddons.length === 0 ? (
+                <Text style={styles.reviewSecondary}>No addons selected</Text>
+              ) : (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  {selectedAddons.map(title => (
+                    <View
+                      key={title}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        backgroundColor: Colors.brandBlueLight,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={13}
+                        color={Colors.brandBlue}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: '600',
+                          color: Colors.brandBlueDark,
+                        }}
+                      >
+                        {title}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
           </View>
         )}
       </ScrollView>
 
       {/* Bottom Action Bar */}
+      {errorMsg && (
+        <View style={styles.footerErrorBar}>
+          <Ionicons name="alert-circle" size={16} color={Colors.roseDark} />
+          <Text style={styles.footerErrorText}>{errorMsg}</Text>
+        </View>
+      )}
       <View
         style={[styles.footerBar, { paddingBottom: insets.bottom + 14 }]}
       >
@@ -3096,7 +3664,7 @@ export default function CreateEditOrderScreen() {
           </Text>
         </TouchableOpacity>
 
-        {step < 6 ? (
+        {step < 7 ? (
           <TouchableOpacity
             style={styles.nextBtn}
             onPress={validateAndNext}
@@ -3142,148 +3710,96 @@ export default function CreateEditOrderScreen() {
       />
 
       {/* ============================================================ */}
-      {/* VIEW INVENTORY BOTTOM-SHEET MODAL POPUP                      */}
+      {/* CITY-STATE MASTER PICKER MODAL                               */}
+      {/* ============================================================ */}
+      <CityPickerModal
+        visible={cityPickerTarget !== null}
+        selectedCity={cityPickerTarget === 'pickup' ? pickupCity : dropCity}
+        title={
+          cityPickerTarget === 'pickup'
+            ? 'Select Pickup City'
+            : 'Select Drop City'
+        }
+        onSelect={item => {
+          if (cityPickerTarget === 'pickup') {
+            setPickupCity(item.city);
+            setPickupState(item.state);
+          } else if (cityPickerTarget === 'drop') {
+            setDropCity(item.city);
+            setDropState(item.state);
+          }
+        }}
+        onClose={() => setCityPickerTarget(null)}
+      />
+
+      {/* ============================================================ */}
+      {/* FLOOR SELECTION MODAL                                        */}
       {/* ============================================================ */}
       <Modal
-        visible={viewInventoryModalVisible}
-        animationType="slide"
+        visible={floorPickerTarget !== null}
+        animationType="fade"
         transparent
-        statusBarTranslucent
-        onRequestClose={() => setViewInventoryModalVisible(false)}
+        onRequestClose={() => setFloorPickerTarget(null)}
       >
-        <View style={styles.sheetOverlay}>
-          <View
-            style={[
-              styles.sheetCard,
-              { paddingBottom: Math.max(insets.bottom, 20) + 10 },
-            ]}
-          >
-            <View style={styles.sheetHeader}>
-              <View style={styles.cardHeaderLeft}>
-                <View style={styles.cardIconCircle}>
-                  <MaterialCommunityIcons
-                    name="cube-outline"
-                    size={16}
-                    color={Colors.brandBlue}
-                  />
-                </View>
-                <View>
-                  <Text style={styles.sheetTitle}>Selected Inventory</Text>
-                  <Text style={styles.sheetSubtitle}>
-                    {selectedItems.length} items · {totalItemUnits} qty ·{' '}
-                    {totalCft} CFT
-                  </Text>
-                </View>
-              </View>
-              <View style={styles.rowInline}>
-                {selectedItems.length > 0 && (
-                  <TouchableOpacity
-                    style={styles.clearAllBtn}
-                    onPress={() => setSelectedItems([])}
-                  >
-                    <Text style={styles.clearAllBtnText}>Clear</Text>
-                  </TouchableOpacity>
-                )}
-                <TouchableOpacity
-                  onPress={() => setViewInventoryModalVisible(false)}
-                  style={styles.pickerCloseBtn}
-                >
-                  <Ionicons name="close" size={18} color={Colors.navyDeep} />
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              contentContainerStyle={{ paddingBottom: 12 }}
-            >
-              {selectedItems.length === 0 ? (
-                <View style={styles.emptyModalBox}>
-                  <MaterialCommunityIcons
-                    name="package-variant"
-                    size={42}
-                    color={Colors.textMuted}
-                  />
-                  <Text style={styles.emptyModalTitle}>
-                    No Inventory Items Added
-                  </Text>
-                  <Text style={styles.emptyModalSub}>
-                    Close this popup and tap "+ Add" on items to build the
-                    shifting inventory list.
-                  </Text>
-                </View>
-              ) : (
-                selectedItems.map(item => (
-                  <View key={item.item_id} style={styles.modalInvRow}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.addedItemName}>{item.name}</Text>
-                      <Text style={styles.addedItemMeta}>
-                        {item.quantity} × {item.volume_cft} CFT ={' '}
-                        <Text style={styles.addedItemCftBold}>
-                          {item.quantity * item.volume_cft} CFT
-                        </Text>
-                      </Text>
-                    </View>
-
-                    <View style={styles.qtyStepper}>
-                      <TouchableOpacity
-                        style={styles.qtyBtn}
-                        onPress={() => updateInventoryQty(item, -1)}
-                      >
-                        <Ionicons
-                          name="remove"
-                          size={15}
-                          color={Colors.navyDeep}
-                        />
-                      </TouchableOpacity>
-                      <Text style={styles.qtyText}>{item.quantity}</Text>
-                      <TouchableOpacity
-                        style={[styles.qtyBtn, styles.qtyBtnAdd]}
-                        onPress={() => updateInventoryQty(item, 1)}
-                      >
-                        <Ionicons name="add" size={15} color="#FFFFFF" />
-                      </TouchableOpacity>
-                    </View>
-
-                    <TouchableOpacity
-                      onPress={() => removeSelectedItem(item.item_id)}
-                      style={styles.removeIconBtn}
-                    >
-                      <Ionicons
-                        name="trash-outline"
-                        size={17}
-                        color={Colors.roseDark}
-                      />
-                    </TouchableOpacity>
-                  </View>
-                ))
-              )}
-            </ScrollView>
-
-            {/* Bottom Summary inside View Inventory Modal */}
-            <View style={styles.modalInvFooter}>
-              <View style={styles.modalInvSummary}>
-                <View>
-                  <Text style={styles.modalInvSummaryLabel}>TOTAL VOLUME</Text>
-                  <Text style={styles.modalInvSummaryValue}>
-                    {totalCft} CFT
-                  </Text>
-                </View>
-                <View style={styles.modalInvCountPill}>
-                  <Text style={styles.modalInvCountText}>
-                    {selectedItems.length} items · {totalItemUnits} qty
-                  </Text>
-                </View>
-              </View>
-
+        <View style={styles.pickerBackdrop}>
+          <View style={[styles.pickerModalCard, { maxHeight: '72%' }]}>
+            <View style={styles.pickerModalHeader}>
+              <Text style={styles.pickerModalTitle}>
+                {floorPickerTarget === 'pickup'
+                  ? 'Select Pickup Floor'
+                  : 'Select Drop Floor'}
+              </Text>
               <TouchableOpacity
-                style={styles.modalDoneBtn}
-                onPress={() => setViewInventoryModalVisible(false)}
-                activeOpacity={0.85}
+                onPress={() => setFloorPickerTarget(null)}
+                style={styles.pickerCloseBtn}
               >
-                <Text style={styles.modalDoneBtnText}>Done</Text>
+                <Ionicons
+                  name="close"
+                  size={18}
+                  color={Colors.textSecondary}
+                />
               </TouchableOpacity>
             </View>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {FLOOR_OPTIONS.map(floor => {
+                const current =
+                  floorPickerTarget === 'pickup' ? pickupFloorNo : dropFloorNo;
+                const active = current === floor;
+                return (
+                  <TouchableOpacity
+                    key={floor}
+                    style={[
+                      styles.floorOptionRow,
+                      active && styles.floorOptionRowActive,
+                    ]}
+                    onPress={() => {
+                      if (floorPickerTarget === 'pickup') {
+                        setPickupFloorNo(floor);
+                      } else if (floorPickerTarget === 'drop') {
+                        setDropFloorNo(floor);
+                      }
+                      setFloorPickerTarget(null);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.floorOptionText,
+                        active && styles.floorOptionTextActive,
+                      ]}
+                    >
+                      {floor}
+                    </Text>
+                    {active && (
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={18}
+                        color={Colors.brandBlue}
+                      />
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -4514,6 +5030,198 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     color: Colors.navyDeep,
   },
+  pdfDropzone: {
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: Colors.brandBlue,
+    backgroundColor: Colors.background,
+    borderRadius: 16,
+    paddingVertical: 28,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pdfDropzoneIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
+    backgroundColor: Colors.brandBlueLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  pdfDropzoneTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: Colors.navyDeep,
+    textAlign: 'center',
+  },
+  pdfDropzoneSub: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.textSecondary,
+    textAlign: 'center',
+    marginTop: 4,
+  },
+  pdfUploadingBox: {
+    borderWidth: 1,
+    borderColor: Colors.brandBlueSoft,
+    backgroundColor: Colors.background,
+    borderRadius: 16,
+    paddingVertical: 26,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  pdfUploadingTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: Colors.navyDeep,
+    marginTop: 4,
+  },
+  pdfUploadingSub: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.textSecondary,
+  },
+  pdfFileCard: {
+    borderWidth: 1.5,
+    borderColor: Colors.brandBlueSoft,
+    backgroundColor: Colors.background,
+    borderRadius: 16,
+    padding: 14,
+    gap: 12,
+  },
+  pdfFileTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  pdfFileIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pdfFileName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: Colors.navyDeep,
+  },
+  pdfFileMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 4,
+  },
+  pdfFileSizeText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.textSecondary,
+  },
+  pdfDriveSavedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  pdfDriveSavedText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#15803D',
+  },
+  pdfDriveErrorPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FFE4E6',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  pdfDriveErrorText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: Colors.roseDark,
+  },
+  pdfErrorMsg: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.roseDark,
+  },
+  pdfActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pdfPrimaryActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: Colors.brandBlue,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  pdfPrimaryActionText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  pdfSecondaryActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: Colors.white,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  pdfSecondaryActionText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: Colors.navyDeep,
+  },
+  pdfRemoveBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#FFE4E6',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reviewPdfRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingTop: 4,
+  },
+  reviewViewPdfBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.brandBlueLight,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  reviewViewPdfText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: Colors.brandBlue,
+  },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -5234,6 +5942,34 @@ const styles = StyleSheet.create({
     minHeight: 84,
     textAlignVertical: 'top',
   },
+  cityPickerTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  cityPickerValueText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+    color: Colors.textPrimary,
+  },
+  cityPickerPlaceholderText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+    color: Colors.textMuted,
+  },
+  autoFilledInput: {
+    backgroundColor: Colors.surfaceMuted,
+    color: Colors.textSecondary,
+  },
+  reviewSubLocation: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.textSecondary,
+    marginTop: 2,
+  },
   secondaryActionBtn: {
     marginTop: 14,
     backgroundColor: Colors.brandBlue,
@@ -5438,6 +6174,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  floorOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderSubtle,
+  },
+  floorOptionRowActive: {
+    backgroundColor: Colors.brandBlueLight,
+  },
+  floorOptionText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: Colors.textPrimary,
+  },
+  floorOptionTextActive: {
+    fontWeight: '800',
+    color: Colors.brandBlueDark,
+  },
   calendarNavRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -5553,5 +6311,21 @@ const styles = StyleSheet.create({
   },
   timeGridTextActive: {
     color: '#FFFFFF',
+  },
+  footerErrorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.roseLight,
+    borderTopWidth: 1,
+    borderTopColor: Colors.rose,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  footerErrorText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.roseDark,
   },
 });

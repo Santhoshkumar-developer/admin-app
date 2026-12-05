@@ -58,7 +58,7 @@ const SERVICE_OPTIONS = [
 
 const STEP_META = [
   { num: 1, short: 'Basics', title: 'Basic Vendor Details' },
-  { num: 2, short: 'Coverage', title: 'Intra & Inter-City Coverage' },
+  { num: 2, short: 'Coverage', title: 'City Coverage' },
   { num: 3, short: 'Review', title: 'Review & Login Access' },
 ] as const;
 
@@ -102,14 +102,13 @@ export default function OnboardPartnerScreen() {
     'Packing & Unpacking',
   ]);
 
-  // Step 2: Inter-City & Intra-City Coverage
+  // Step 2: City Coverage
   const [coverage, setCoverage] = useState<VendorServiceCoverage>({
     intra_city_enabled: true,
     intra_city_cities: ['Coimbatore'],
-    intra_city_radius_km: 30,
-    inter_city_enabled: true,
-    inter_city_pickup_cities: ['Coimbatore'],
-    inter_city_delivery_cities: ['Chennai', 'Bengaluru'],
+    inter_city_enabled: false,
+    inter_city_pickup_cities: [],
+    inter_city_delivery_cities: [],
     inter_city_pan_india_delivery: false,
   });
 
@@ -117,7 +116,17 @@ export default function OnboardPartnerScreen() {
   const [enableLoginImmediately, setEnableLoginImmediately] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [step1Errors, setStep1Errors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const clearStep1Error = (field: string) => {
+    setStep1Errors(prev => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
   const availableVehicleNames =
     vehicles.filter(v => v.active && !v.is_deleted).length > 0
@@ -146,51 +155,75 @@ export default function OnboardPartnerScreen() {
 
   const validateStep1 = (): boolean => {
     setErrorMsg(null);
+    const nextErrors: Record<string, string> = {};
+
     if (!tradeName.trim()) {
-      setErrorMsg('Please enter Partner / Company Trade Name.');
-      return false;
+      nextErrors.tradeName = 'Please enter Partner / Company Trade Name.';
     }
     if (!ownerName.trim()) {
-      setErrorMsg('Please enter Owner / Contact Person Name.');
-      return false;
+      nextErrors.ownerName = 'Please enter Owner / Contact Person Name.';
     }
+
     const cleanMobile = mobile.replace(/\D/g, '');
     if (cleanMobile.length !== 10) {
-      setErrorMsg('Please enter a valid 10-digit primary mobile number.');
-      return false;
-    }
-    const duplicate = vendors.find(
-      v => v.mobile.replace(/\D/g, '') === cleanMobile
-    );
-    if (duplicate) {
-      setErrorMsg(
-        `Mobile +91 ${cleanMobile} is already registered to ${duplicate.trade_name || duplicate.name} (${duplicate.vendor_id}).`
+      nextErrors.mobile = 'Please enter a valid 10-digit primary mobile number.';
+    } else {
+      const duplicate = vendors.find(
+        v => v.mobile.replace(/\D/g, '') === cleanMobile
       );
-      return false;
+      if (duplicate) {
+        nextErrors.mobile = `Mobile +91 ${cleanMobile} is already registered to ${duplicate.trade_name || duplicate.name} (${duplicate.vendor_id}).`;
+      }
     }
+
     if (!address.trim()) {
-      setErrorMsg('Please enter the registered business address.');
-      return false;
+      nextErrors.address = 'Please enter the registered business address.';
     }
     if (!baseCity.trim()) {
-      setErrorMsg('Please select a Base City from the City-State Master.');
-      return false;
+      nextErrors.baseCity = 'Please select a Base City from the City-State Master.';
     }
+
+    const cleanPincode = pincode.replace(/\D/g, '');
+    if (cleanPincode.length > 0 && cleanPincode.length !== 6) {
+      nextErrors.pincode = 'Pincode must be 6 digits.';
+    }
+
+    const cleanGst = gstNumber.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (cleanGst.length > 0 && cleanGst.length !== 15) {
+      nextErrors.gstNumber = 'GSTIN must be 15 alphanumeric characters.';
+    }
+
+    const cleanAlt = alternateMobile.replace(/\D/g, '');
+    if (cleanAlt.length > 0 && cleanAlt.length !== 10) {
+      nextErrors.alternateMobile = 'Alternate phone must be 10 digits.';
+    }
+
+    const trimmedEmail = email.trim();
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      nextErrors.email = 'Please enter a valid email address.';
+    }
+
     if (selectedVehicles.length === 0) {
-      setErrorMsg('Please select at least one vehicle in the partner fleet.');
+      nextErrors.selectedVehicles = 'Please select at least one vehicle in the partner fleet.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setStep1Errors(nextErrors);
       return false;
     }
+
+    setStep1Errors({});
     return true;
   };
 
   const handleSelectBaseCity = (item: CityStateMaster) => {
     setBaseCity(item.city);
     setStateName(item.state);
+    clearStep1Error('baseCity');
     if (!coverageCustomized) {
       setCoverage(prev => ({
         ...prev,
         intra_city_cities: [item.city],
-        inter_city_pickup_cities: [item.city],
       }));
     }
   };
@@ -258,7 +291,6 @@ export default function OnboardPartnerScreen() {
           : 'Pending Verification',
         active: enableLoginImmediately,
         tier: 'Bronze Vendor',
-        wallet_balance: 0,
         security_deposit_required: 30000,
         security_deposit_paid: 0,
         support_phone: '+918000123456',
@@ -406,21 +438,43 @@ export default function OnboardPartnerScreen() {
 
                 <Text style={styles.label}>COMPANY / TRADE NAME *</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[
+                    styles.input,
+                    step1Errors.tradeName && styles.inputError,
+                  ]}
                   value={tradeName}
-                  onChangeText={setTradeName}
+                  onChangeText={t => {
+                    setTradeName(t);
+                    clearStep1Error('tradeName');
+                  }}
                   placeholder="e.g. Sri Murugan Packers & Movers"
                   placeholderTextColor={Colors.textMuted}
                 />
+                {step1Errors.tradeName && (
+                  <Text style={styles.fieldErrorText}>
+                    {step1Errors.tradeName}
+                  </Text>
+                )}
 
                 <Text style={styles.label}>OWNER / CONTACT PERSON NAME *</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[
+                    styles.input,
+                    step1Errors.ownerName && styles.inputError,
+                  ]}
                   value={ownerName}
-                  onChangeText={setOwnerName}
+                  onChangeText={t => {
+                    setOwnerName(t);
+                    clearStep1Error('ownerName');
+                  }}
                   placeholder="e.g. Muruganathan Subramanian"
                   placeholderTextColor={Colors.textMuted}
                 />
+                {step1Errors.ownerName && (
+                  <Text style={styles.fieldErrorText}>
+                    {step1Errors.ownerName}
+                  </Text>
+                )}
 
                 <Text style={styles.label}>
                   PRIMARY MOBILE (VENDOR APP LOGIN) *
@@ -430,15 +484,27 @@ export default function OnboardPartnerScreen() {
                     <Text style={styles.prefixText}>+91</Text>
                   </View>
                   <TextInput
-                    style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                    style={[
+                      styles.input,
+                      { flex: 1, marginBottom: 0 },
+                      step1Errors.mobile && styles.inputError,
+                    ]}
                     value={mobile}
-                    onChangeText={t => setMobile(t.replace(/\D/g, ''))}
+                    onChangeText={t => {
+                      setMobile(t.replace(/\D/g, '').slice(0, 10));
+                      clearStep1Error('mobile');
+                    }}
                     placeholder="10-digit mobile number"
                     placeholderTextColor={Colors.textMuted}
-                    keyboardType="phone-pad"
+                    keyboardType="number-pad"
                     maxLength={10}
                   />
                 </View>
+                {step1Errors.mobile && (
+                  <Text style={[styles.fieldErrorText, { marginTop: 4 }]}>
+                    {step1Errors.mobile}
+                  </Text>
+                )}
                 <Text style={styles.fieldHint}>
                   Used by the vendor to sign in to the Partner App via 4-digit OTP.
                 </Text>
@@ -473,20 +539,36 @@ export default function OnboardPartnerScreen() {
 
                 <Text style={styles.label}>REGISTERED BUSINESS ADDRESS *</Text>
                 <TextInput
-                  style={[styles.input, styles.multilineInput]}
+                  style={[
+                    styles.input,
+                    styles.multilineInput,
+                    step1Errors.address && styles.inputError,
+                  ]}
                   value={address}
-                  onChangeText={setAddress}
+                  onChangeText={t => {
+                    setAddress(t);
+                    clearStep1Error('address');
+                  }}
                   placeholder="Building, street, landmark, locality..."
                   placeholderTextColor={Colors.textMuted}
                   multiline
                   numberOfLines={3}
                 />
+                {step1Errors.address && (
+                  <Text style={styles.fieldErrorText}>
+                    {step1Errors.address}
+                  </Text>
+                )}
 
                 <View style={styles.twoColRow}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>BASE CITY *</Text>
                     <TouchableOpacity
-                      style={[styles.input, styles.citySelectTrigger]}
+                      style={[
+                        styles.input,
+                        styles.citySelectTrigger,
+                        step1Errors.baseCity && styles.inputError,
+                      ]}
                       onPress={() => setCityPickerVisible(true)}
                       activeOpacity={0.8}
                     >
@@ -506,18 +588,34 @@ export default function OnboardPartnerScreen() {
                         color={Colors.textSecondary}
                       />
                     </TouchableOpacity>
+                    {step1Errors.baseCity && (
+                      <Text style={styles.fieldErrorText}>
+                        {step1Errors.baseCity}
+                      </Text>
+                    )}
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>PINCODE</Text>
                     <TextInput
-                      style={styles.input}
+                      style={[
+                        styles.input,
+                        step1Errors.pincode && styles.inputError,
+                      ]}
                       value={pincode}
-                      onChangeText={t => setPincode(t.replace(/\D/g, ''))}
+                      onChangeText={t => {
+                        setPincode(t.replace(/\D/g, '').slice(0, 6));
+                        clearStep1Error('pincode');
+                      }}
                       placeholder="641012"
                       placeholderTextColor={Colors.textMuted}
                       keyboardType="number-pad"
                       maxLength={6}
                     />
+                    {step1Errors.pincode && (
+                      <Text style={styles.fieldErrorText}>
+                        {step1Errors.pincode}
+                      </Text>
+                    )}
                   </View>
                 </View>
 
@@ -544,14 +642,30 @@ export default function OnboardPartnerScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>GSTIN (OPTIONAL)</Text>
                     <TextInput
-                      style={styles.input}
+                      style={[
+                        styles.input,
+                        step1Errors.gstNumber && styles.inputError,
+                      ]}
                       value={gstNumber}
-                      onChangeText={t => setGstNumber(t.toUpperCase())}
+                      onChangeText={t => {
+                        setGstNumber(
+                          t
+                            .replace(/[^a-zA-Z0-9]/g, '')
+                            .toUpperCase()
+                            .slice(0, 15)
+                        );
+                        clearStep1Error('gstNumber');
+                      }}
                       placeholder="33AABCK1234F1Z8"
                       placeholderTextColor={Colors.textMuted}
                       autoCapitalize="characters"
                       maxLength={15}
                     />
+                    {step1Errors.gstNumber && (
+                      <Text style={styles.fieldErrorText}>
+                        {step1Errors.gstNumber}
+                      </Text>
+                    )}
                   </View>
                 </View>
 
@@ -569,29 +683,44 @@ export default function OnboardPartnerScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>ALT. PHONE (OPTIONAL)</Text>
                     <TextInput
-                      style={styles.input}
+                      style={[
+                        styles.input,
+                        step1Errors.alternateMobile && styles.inputError,
+                      ]}
                       value={alternateMobile}
-                      onChangeText={t =>
-                        setAlternateMobile(t.replace(/\D/g, ''))
-                      }
+                      onChangeText={t => {
+                        setAlternateMobile(t.replace(/\D/g, '').slice(0, 10));
+                        clearStep1Error('alternateMobile');
+                      }}
                       placeholder="10-digit backup"
                       placeholderTextColor={Colors.textMuted}
-                      keyboardType="phone-pad"
+                      keyboardType="number-pad"
                       maxLength={10}
                     />
+                    {step1Errors.alternateMobile && (
+                      <Text style={styles.fieldErrorText}>
+                        {step1Errors.alternateMobile}
+                      </Text>
+                    )}
                   </View>
                 </View>
 
                 <Text style={styles.label}>EMAIL ADDRESS (OPTIONAL)</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[styles.input, step1Errors.email && styles.inputError]}
                   value={email}
-                  onChangeText={setEmail}
+                  onChangeText={t => {
+                    setEmail(t);
+                    clearStep1Error('email');
+                  }}
                   placeholder="partner@company.in"
                   placeholderTextColor={Colors.textMuted}
                   keyboardType="email-address"
                   autoCapitalize="none"
                 />
+                {step1Errors.email && (
+                  <Text style={styles.fieldErrorText}>{step1Errors.email}</Text>
+                )}
               </View>
 
               {/* Fleet & Crew Basics Card */}
@@ -632,6 +761,11 @@ export default function OnboardPartnerScreen() {
                     );
                   })}
                 </View>
+                {step1Errors.selectedVehicles && (
+                  <Text style={[styles.fieldErrorText, { marginTop: 6 }]}>
+                    {step1Errors.selectedVehicles}
+                  </Text>
+                )}
 
                 <View style={styles.crewStepperRow}>
                   <View style={{ flex: 1 }}>
@@ -709,11 +843,11 @@ export default function OnboardPartnerScreen() {
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.infoBannerTitle}>
-                    Pickup & Delivery Coverage
+                    City Coverage
                   </Text>
                   <Text style={styles.infoBannerSub}>
-                    Configure local Intra-City hubs and Inter-City origin pickup
-                    + destination delivery zones for this vendor.
+                    Select the service cities for this partner from the
+                    City-State Master.
                   </Text>
                 </View>
               </View>
@@ -797,11 +931,11 @@ export default function OnboardPartnerScreen() {
                 </View>
               </View>
 
-              {/* Summary Card 2: Intra & Inter-City Coverage */}
+              {/* Summary Card 2: City Coverage */}
               <View style={styles.reviewCard}>
                 <View style={styles.reviewCardTop}>
                   <Text style={styles.cardAccentTitle}>
-                    02 • Pickup & Delivery Coverage
+                    02 • City Coverage
                   </Text>
                   <TouchableOpacity onPress={() => setCurrentStep(2)}>
                     <Text style={styles.editLinkText}>Edit</Text>
@@ -823,38 +957,12 @@ export default function OnboardPartnerScreen() {
                       />
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.dualColLabel}>Intra-City</Text>
+                      <Text style={styles.dualColLabel}>City Coverage</Text>
                       <Text style={styles.dualColVal}>
                         {coverage.intra_city_enabled ? 'Enabled' : 'Disabled'}
                       </Text>
                       <Text style={styles.dualColSub}>
                         {coverageSummary.intraText}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.dualColItem}>
-                    <View
-                      style={[
-                        styles.miniCircle,
-                        { backgroundColor: Colors.brandOrangeLight },
-                      ]}
-                    >
-                      <MaterialCommunityIcons
-                        name="highway"
-                        size={15}
-                        color={Colors.brandOrange}
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.dualColLabel}>Inter-City</Text>
-                      <Text style={styles.dualColVal}>
-                        {coverage.inter_city_enabled ? 'Enabled' : 'Disabled'}
-                      </Text>
-                      <Text style={styles.dualColSub}>
-                        {coverage.inter_city_enabled
-                          ? `From: ${coverageSummary.interPickupText}\nTo: ${coverageSummary.interDeliveryText}`
-                          : 'Not Offered'}
                       </Text>
                     </View>
                   </View>
@@ -1547,5 +1655,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  inputError: {
+    borderColor: Colors.rose,
+    backgroundColor: '#FFF5F5',
+  },
+  fieldErrorText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.roseDark,
+    marginTop: -6,
+    marginBottom: 8,
   },
 });

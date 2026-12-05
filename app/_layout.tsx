@@ -21,7 +21,6 @@ export default function RootLayout() {
         <Stack.Screen name="orders/[id]/modification" />
         <Stack.Screen name="partners/onboard" />
         <Stack.Screen name="partners/[id]" />
-        <Stack.Screen name="wallet/create-transaction" />
       </Stack>
     </SafeAreaProvider>
   );
